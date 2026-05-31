@@ -202,7 +202,20 @@ class CoreEffOpt extends Base {
 
     // λx. 1 + 0 + x
     val e2 = ELift2(ELam("x", None, EBinOp2("+", EBinOp2("+", ENum2(1), ENum2(0)), EVar("x")), None))
-    testEval(e2, "VCode(ELet(x3,ELam(x0,None,ELet(x2,EBinOp(+,ENum(1),EVar(x0),Some(SNum(1))),EVar(x2)),None),EVar(x3)))", Set("dce"))
+    testEval(e2, "VCode(ELet(x5,ELam(x0,None,ELet(x2,EBinOp(+,ENum(1),EVar(x0),Some(SNum(1))),EVar(x2)),None),EVar(x5)))", Set("dce"))
+    
+    // λf. λx. let y = 1 + x in let z = x + 1 in f @[2] y + f @[2] z
+    val e3 = ELift2(ELam("x", None,
+      ELift2(ELam("f", None,
+        ELet("y", EBinOp2("+", ENum2(1), EVar("x")),
+        ELet("z", EBinOp2("+", EVar("x"), ENum2(1)),
+          EBinOp2("+",
+            EApp2(EVar("f"), EVar("y")),
+            EApp2(EVar("f"), EVar("z"))))),
+        None)),
+      None))
+    testEval(e3, "VCode(ELet(x12,ELam(x0,None,ELet(x11,ELam(x1,None,ELet(x2,EBinOp(+,ENum(1),EVar(x0),Some(SNum(1))),ELet(x6,EApp(EVar(x1),EVar(x2),Some(SNum(1))),ELet(x7,EApp(EVar(x1),EVar(x2),Some(SNum(1))),ELet(x10,EBinOp(+,EVar(x6),EVar(x7),Some(SNum(1))),EVar(x10))))),None),EVar(x11)),None),EVar(x12)))", Set("dce"))
+
   }
 
 

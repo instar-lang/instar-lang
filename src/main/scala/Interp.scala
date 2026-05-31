@@ -176,6 +176,11 @@ object CachedExpr:
     if (e.isPure && egg.cache.contains(e)) Some(EVar(egg.cache(e)))
     else None
 
+object CachedVar:
+  def unapply(x: String)(using egg: Egg): Option[Expr] =
+    if (egg.cache.inv.contains(x)) Some(egg.cache.inv(x))
+    else None
+
 def reflectCse(σ: Store, k: Cont, γ: MCont)(using egg: Egg): Expr ⇀ (Value, Store) =
   case CachedExpr(x) if Opt("cse") =>
     k(VCode(x), σ, γ)
@@ -310,7 +315,13 @@ def rewrite(e: Expr)(using egg: Egg): List[Expr] =
     case EBinOp("*", e1, StaticConst(VNum(1)), _) => List(e1)
     case EBinOp("*", StaticConst(VNum(0)), _, _) => List(ENum(0))
     case EBinOp("*", _, StaticConst(VNum(0)), _) => List(ENum(0))
+    // x + y = y + x
+    case EBinOp("+", e1, e2, _) => List(EBinOp1("+", e2, e1))
+    // x1 * x2 * x3 = x1 * (x2 * x3)
+    // case EBinOp("*", CachedVar(EBinOp("*", e1, e2, _)), e3, _) => List(EBinOp1("*", e1, EBinOp1("*", e2, e3)))
     case _ => Nil
+
+
 
 
 def costModelKont(k: Cont)(v: Value, σ: Store, γ: MCont)(using egg: Egg): (Value, Store) =
@@ -318,7 +329,8 @@ def costModelKont(k: Cont)(v: Value, σ: Store, γ: MCont)(using egg: Egg): (Val
     case VCode(e) =>
       // e is an atomic expression.
       val optimal = egg.findOptimal(e)
-      reflect(optimal, σ, k, γ)
+      println(s"Cost model: optimal for $e is $optimal")
+      k(VCode(optimal), σ, γ)  // optimal must be an atomic expression
   }
 
 def renormalizeEClassList(e0: Expr)(es: List[Expr], σ: Store, k: Cont, γ: MCont)(using egg: Egg): (Value, Store) =
@@ -329,17 +341,19 @@ def renormalizeEClassList(e0: Expr)(es: List[Expr], σ: Store, k: Cont, γ: MCon
         egg.relate(e0, t)
         renormalizeEClassList(e0)(rest, σ1, k, γ1)
       }, γ)
-
+// Egraph and ANF
 // We have to maintain a correspondence from the cache and continuation?
 def reflectEgg(σ: Store, k: Cont, γ: MCont)(using egg: Egg): Expr ⇀ (Value, Store) = 
-  case e if e.isPure && !egg.cache.contains(e) =>
+  case e if e.isPure && !egg.cache.contains(e) && rewrite(e).nonEmpty =>
     // reflecting an expression that is not in egraph
     reflectDce(σ, { 
       case (VCode(e0), σ, γ) =>
         val es = rewrite(e)
         println(s"rewrite $e to ${es.mkString(", ")}")
-        renormalizeEClassList(e0)(es, σ, costModelKont(k), γ)
+        renormalizeEClassList(e0)(es, σ, k, γ)
       }, γ)(e)
+
+// (x+1) * (x+1) => x^2 + 2*x + 1
 
 // A list of optimization functions. We apply each of them, until one of them can handle the current expression.
 // When the result is different from the input, we apply the result.
@@ -353,7 +367,8 @@ def reflect(e: Expr, σ: Store, k: Cont, γ: MCont)(using egg: Egg): (Value, Sto
     reflectCse,
     reflectDce,
   )
-  funs.foldRight(reflectDefault(σ, k, γ)) { (f, acc) => f(σ, k, γ).orElse(acc) }(e)
+  val optimalPicker: Cont = costModelKont(k)
+  funs.foldRight(reflectDefault(σ, optimalPicker, γ)) { (f, acc) => f(σ, optimalPicker, γ).orElse(acc) } (e)
 
 def reify(e: Expr, ρ: Env, ς: StEnv, σ: Store, γ: MCont)(using egg: Egg): (Value, Store) =
   eval(e, ρ, ς, σ, (x, σ1, γ1) => γ1(x, σ1), γ)

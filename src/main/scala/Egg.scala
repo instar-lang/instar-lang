@@ -57,13 +57,21 @@ case class Egg(cache: Cache, unionFind: UnionFind[Expr]):
     val root = unionFind.find(e)
     val candidates = unionFind.allItems.filter(candidate => unionFind.find(candidate) == root)
     println(s"findOptimal($e): candidates = ${candidates.mkString(", ")}")
-    if candidates.isEmpty then e
-    else candidates.minBy(candidateKey)
+    val res = 
+      if candidates.isEmpty then e
+      else candidates.minBy(candidateKey)
+    if (isAtomic(res)) then res
+    else
+      // Invariance: if it's not a atomic expression, it must be stored in the cache 
+      // This invariance is weird, is there a better e-graph implementation that 
+      EVar(cache(res))
 
   def +(ex: (Expr, String)): Egg =
     val (e, x) = ex
     val v = EVar(x)
-    unionFind.union(e, v)
+    // When we add a new binding, we relate the expression and the bound variable in the egraph, when e is pure
+    // TODO: it seems problematic
+    if (e.isPure) then unionFind.union(e, v)
     Egg(cache + ex, unionFind)
 
   def relate(e1: Expr, e2: Expr): Egg =
@@ -87,6 +95,11 @@ case class Egg(cache: Cache, unionFind: UnionFind[Expr]):
       case EVar(_) => 0
       case EUnit | ENum(_) | EBool(_) | ELoc(_) => 1
       case _ => 2
+
+  private def isAtomic(e: Expr): Boolean =
+    e match
+      case EUnit | ENum(_) | EBool(_) | EVar(_) | ELoc(_) => true
+      case _ => false
 
   private def cost(e: Expr): Int =
     // cost model
@@ -118,4 +131,3 @@ object Egg:
     Egg() + ex
   def apply(): Egg =
     Egg(BiMap.empty, new UnionFind(Nil))
-
