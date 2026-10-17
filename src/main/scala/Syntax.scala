@@ -158,7 +158,7 @@ extension (e: Expr)
 
   def freeVar: Set[String] =
     e match
-      case EUnit | ENum(_) | EFloat(_) | EBool(_) => Set()
+      case EUnit | ENum(_) | EFloat(_) | EBool(_) | ELoc(_) => Set()
       case EVar(x) => Set(x)
       case ESLam(s, body, _) => body.freeVar
       case ESApp(e, _) => e.freeVar
@@ -167,6 +167,7 @@ extension (e: Expr)
       case EPack(_, e) => e.freeVar
       case EUnpack(_, x, packed, body) => packed.freeVar ++ (body.freeVar - x)
       case ELam(x, _, body, _) => body.freeVar - x
+      case EBNLam(x, _, body, _) => body.freeVar - x
       case EApp(e1, e2, _) => e1.freeVar ++ e2.freeVar
       case ECBNApp(e1, e2) => e1.freeVar ++ e2.freeVar
       case ELift(t, _) => t.freeVar
@@ -197,7 +198,7 @@ extension (e: Expr)
     e match
       case EUnit | ENum(_) | EFloat(_) | EBool(_) => e
       case EVar(x) => if x == from then to else e
-      case ESLam(s, body, cs) => ESLam(s, body.subst(from, to), cs)
+      case ESLam(s, body, constraints) => ESLam(s, body.subst(from, to), constraints)
       case ESApp(e, st) => ESApp(e.subst(from, to), st)
       case ETLam(x, body) => ETLam(x, body.subst(from, to))
       case ETApp(e, argTy) => ETApp(e.subst(from, to), argTy)
