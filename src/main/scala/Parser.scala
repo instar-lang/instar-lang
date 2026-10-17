@@ -760,12 +760,8 @@ private case class Parser(tokens: Vector[Token]):
     val base = parseAtomicType()
     if at(Kind.At) then
       advance()
-      parseStage() match
-        case SNum(1) => base
-        case SNum(2) => TCode(base)
-        case st => TAt(base, st)
-    else
-      base
+      TAt(base.base, parseStage())
+    else base
 
   private def parseAtomicType(): Type =
     current.kind match
@@ -791,7 +787,7 @@ private case class Parser(tokens: Vector[Token]):
       case ("Array", List(t: Type)) => TArr(t)
       case ("Array", _) =>
         fail("`Array` takes exactly one type argument: `Array[T]`")
-      case ("Code", List(t: Type)) => TCode(t)
+      case ("Code", List(t: Type)) => normalizeType(t)
       case ("Code", _) =>
         fail("`Code` takes exactly one type argument: `Code[T]`")
       case ("Ref", _) =>
@@ -801,6 +797,23 @@ private case class Parser(tokens: Vector[Token]):
         fail(s"Type variables must be uppercase; found `$v`")
       case (v, _) =>
         fail(s"Unsupported type constructor `$v`")
+
+      case _ => fail("Expected a type")
+
+  private def normalizeType(ty: Type): Type =
+    val base = ty.base match
+      case TFun(arg, ret) => TFun(normalizeType(arg), normalizeType(ret))
+      case TRef(inner) => TRef(normalizeType(inner))
+      case TArr(inner) => TArr(normalizeType(inner))
+      case TForallTy(x, body) => TForallTy(x, normalizeType(body))
+      case TExistsTy(x, body) => TExistsTy(x, normalizeType(body))
+      case TCon(name, args) => TCon(name, args.map {
+        case t: Type => normalizeType(t)
+        case _: Stage => Dyn
+      })
+      case TForallSt(s, body) => TForallSt(s, normalizeType(body))
+      case other => other
+    base.at(Dyn)
 
   private def parseOptionalTypeAnnotation(): Option[Type] =
     if at(Kind.Colon) then

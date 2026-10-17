@@ -234,7 +234,6 @@ private def renderType(ty: Type, parentPrec: Int): String =
     case TBool => "Bool"
     case TRef(t) => s"Ref[${renderType(t, 0)}]"
     case TArr(t) => s"Array[${renderType(t, 0)}]"
-    case TCode(t) => s"Code[${renderType(t, 0)}]"
     case TForallSt(s, t) =>
       maybeParens(s"forall[$s]. ${renderType(t, 0)}", parentPrec > 0)
     case TForallTy(x, t) =>

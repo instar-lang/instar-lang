@@ -13,7 +13,6 @@ enum Type:
   case TArr(t: Type)
   case TForallSt(s: String, t: Type)
   case TAt(t: Type, s: Stage)
-  case TCode(t: Type)
   // Experimental:
   // Forall && Existential
   case TVar(x: String)
@@ -21,6 +20,30 @@ enum Type:
   case TExistsTy(x: String, t: Type)
   // ADT type constructor
   case TCon(name: String, args: List[Stage | Type])
+
+  def stage: Stage = this match
+    case TAt(_, s) => s
+    case _ => Sta
+
+  def base: Type = this match
+    case TAt(t, _) => t.base
+    case t => t
+
+  def at(target: Stage = stage): Type =
+    val t = base
+    if target == t.stage then t else TAt(t, target)
+
+  def erase: Type = base match
+    case TFun(arg, ret) => TFun(arg.erase, ret.erase)
+    case TRef(inner) => TRef(inner.erase)
+    case TArr(inner) => TArr(inner.erase)
+    case TForallTy(x, body) => TForallTy(x, body.erase)
+    case TExistsTy(x, body) => TExistsTy(x, body.erase)
+    case TCon(name, args) => TCon(name, args.map {
+      case t: Type => t.erase
+      case _: Stage => Sta
+    })
+    case t => t
 
 type Loc = Int
 
