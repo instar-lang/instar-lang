@@ -10,7 +10,7 @@ import Stage.*
 import Type.*
 
 private enum HeaderBinder:
-  case Stage(name: String)
+  case Stage(name: String, constraints: List[StageConstraint])
   case TypeParam(name: String)
   case Term(name: String, ty: Option[Type])
 
@@ -83,11 +83,12 @@ private def isMultilineExpr(expr: Expr): Boolean =
 private def renderExpr(expr: Expr, parentPrec: Int): String =
   expr match
     case ELet(x, rhs, body) =>
-      extractHeader(rhs) match
+      val rendered = extractHeader(rhs) match
         case Some((binders, retTy, coreBody)) =>
           s"let $x${renderHeader(binders)}${renderReturn(retTy)} = ${renderExpr(coreBody, 0)} in ${renderExpr(body, 0)}"
         case None =>
           s"let $x = ${renderExpr(rhs, 0)} in ${renderExpr(body, 0)}"
+      maybeParens(rendered, parentPrec > 0)
 
     case ELetRec(f, rhs, body) =>
       extractHeader(rhs) match
@@ -116,10 +117,16 @@ private def renderExpr(expr: Expr, parentPrec: Int): String =
         parentPrec > 0,
       )
 
-    case ESLam(_, _) =>
+    case ESLam(_, _, _) =>
       val (base, stages) = collectStageLambdas(expr)
+      val rendered =
+        if stages.forall(_._2.isEmpty) then
+          s"sfun[${stages.map(_._1).mkString(", ")}] => ${renderExpr(base, 0)}"
+        else stages.foldRight(renderExpr(base, 0)) { case ((name, constraints), body) =>
+          s"sfun[$name${renderConstraints(constraints)}] => $body"
+        }
       maybeParens(
-        s"sfun[${stages.mkString(", ")}] => ${renderExpr(base, 0)}",
+        rendered,
         parentPrec > 0,
       )
 
@@ -234,8 +241,8 @@ private def renderType(ty: Type, parentPrec: Int): String =
     case TBool => "Bool"
     case TRef(t) => s"Ref[${renderType(t, 0)}]"
     case TArr(t) => s"Array[${renderType(t, 0)}]"
-    case TForallSt(s, t) =>
-      maybeParens(s"forall[$s]. ${renderType(t, 0)}", parentPrec > 0)
+    case TForallSt(s, t, constraints) =>
+      maybeParens(s"forall[$s${renderConstraints(constraints)}]. ${renderType(t, 0)}", parentPrec > 0)
     case TForallTy(x, t) =>
       maybeParens(s"forall[$x]. ${renderType(t, 0)}", parentPrec > 0)
     case TExistsTy(x, t) =>
@@ -247,15 +254,21 @@ private def renderType(ty: Type, parentPrec: Int): String =
     case TAt(t, s) =>
       maybeParens(s"${renderType(t, 2)} @ ${renderStage(s)}", parentPrec > 1)
 
-private def renderStage(stage: Stage): String =
+private def renderStage(stage: Stage, parentPrec: Int = 0): String =
   stage match
     case SNum(n) => n.toString
     case SVar(x) => x
+    case SJoin(a, b) =>
+      maybeParens(s"${renderStage(a, 1)} | ${renderStage(b, 2)}", parentPrec > 1)
+
+private def renderConstraints(constraints: List[StageConstraint]): String =
+  if constraints.isEmpty then ""
+  else constraints.map(c => s"${renderStage(c.lower)} <= ${renderStage(c.upper)}").mkString(": ", ", ", "")
 
 private def renderStageValue(stage: Option[Stage]): String =
   stage match
     case Some(SNum(1)) => ""
-    case Some(st) => s"@${renderStage(st)}"
+    case Some(st) => s"@${renderStage(st, 2)}"
     case None => ""
 
 private def renderOp(op: String, stage: Option[Stage]): String =
@@ -267,9 +280,9 @@ private def renderReturn(retTy: Option[Type]): String =
     case None => ""
 
 private def renderLiftedFun(lam: ELam, stage: Stage, parentPrec: Int): String =
-  val arg = lam.argTy.map(renderType(_, 0)).getOrElse("_")
+  val arg = lam.argTy.map(t => s": ${renderType(t, 0)}").getOrElse("")
   maybeParens(
-    s"fun@${renderStage(stage)}(${lam.x}: $arg)${renderReturn(lam.retTy)} => ${renderExpr(lam.body, 0)}",
+    s"fun@${renderStage(stage, 2)}(${lam.x}$arg)${renderReturn(lam.retTy)} => ${renderExpr(lam.body, 0)}",
     parentPrec > 0,
   )
 
@@ -312,8 +325,8 @@ private def extractHeader(expr: Expr): Option[(List[HeaderBinder], Option[Type],
 
   while keepGoing do
     current match
-      case ESLam(s, body) =>
-        binders += HeaderBinder.Stage(s)
+      case ESLam(s, body, constraints) =>
+        binders += HeaderBinder.Stage(s, constraints)
         current = body
       case ETLam(t, body) =>
         binders += HeaderBinder.TypeParam(t)
@@ -334,14 +347,17 @@ private def renderHeader(binders: List[HeaderBinder]): String =
 
   while rest.nonEmpty do
     rest match
-      case HeaderBinder.Stage(_) :: _ =>
+      case HeaderBinder.Stage(_, _) :: _ =>
         val stages = ArrayBuffer.empty[String]
-        while rest.nonEmpty && rest.head.isInstanceOf[HeaderBinder.Stage] do
+        var constraints: List[StageConstraint] = Nil
+        while rest.nonEmpty && rest.head.isInstanceOf[HeaderBinder.Stage] && constraints.isEmpty do
           rest.head match
-            case HeaderBinder.Stage(name) => stages += name
+            case HeaderBinder.Stage(name, cs) =>
+              stages += name
+              constraints = cs
             case _ => ()
           rest = rest.tail
-        out.append(s"[${stages.mkString(", ")}]")
+        out.append(s"[${stages.mkString(", ")}${renderConstraints(constraints)}]")
       case HeaderBinder.TypeParam(_) :: _ =>
         val tyVars = ArrayBuffer.empty[String]
         while rest.nonEmpty && rest.head.isInstanceOf[HeaderBinder.TypeParam] do
@@ -359,14 +375,14 @@ private def renderHeader(binders: List[HeaderBinder]): String =
 
   out.result()
 
-private def collectStageLambdas(expr: Expr): (Expr, List[String]) =
-  val stages = ArrayBuffer.empty[String]
+private def collectStageLambdas(expr: Expr): (Expr, List[(String, List[StageConstraint])]) =
+  val stages = ArrayBuffer.empty[(String, List[StageConstraint])]
   var current = expr
   var keepGoing = true
   while keepGoing do
     current match
-      case ESLam(s, body) =>
-        stages += s
+      case ESLam(s, body, constraints) =>
+        stages += ((s, constraints))
         current = body
       case _ =>
         keepGoing = false

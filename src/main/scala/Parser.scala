@@ -27,6 +27,7 @@ object Lexer:
     case Minus
     case Star
     case Slash
+    case StageJoin
     case LessEq
     case GreaterEq
     case Less
@@ -204,6 +205,9 @@ object Lexer:
         case '+' => advance(); add(Kind.Plus, "+", startLine, startCol)
         case '*' => advance(); add(Kind.Star, "*", startLine, startCol)
         case '/' => advance(); add(Kind.Slash, "/", startLine, startCol)
+        case '|' | '⊔' =>
+          val operator = advance().toString
+          add(Kind.StageJoin, operator, startLine, startCol)
         case '-' =>
           advance()
           if !atEnd() && current() == '>' then
@@ -265,7 +269,7 @@ def parseType(input: String): Type =
 
 private case class Parser(tokens: Vector[Token]):
   private enum HeaderBinder:
-    case Stage(name: String)
+    case Stage(name: String, constraints: List[StageConstraint])
     case TypeParam(name: String)
     case Term(name: String, ty: Type)
 
@@ -397,13 +401,12 @@ private case class Parser(tokens: Vector[Token]):
 
   private def parseSFun(): Expr =
     expect(Kind.SFun, "`sfun`")
-    expect(Kind.LBracket, "`[`")
-    val st = parseIdentifier("stage variable")
-    if !isLowerName(st) then fail(s"Stage variables must be lowercase; found `$st`")
-    expect(Kind.RBracket, "`]`")
+    val binders = parseStageBinders()
     val ann = parseOptionalTypeAnnotation()
     expect(Kind.FatArrow, "`=>`")
-    val lam = ESLam(st, parseExpr())
+    val lam = binders.foldRight(parseExpr()) { case ((st, constraints), body) =>
+      ESLam(st, body, constraints)
+    }
     ann.foreach(lam.withType)
     lam
 
@@ -732,10 +735,12 @@ private case class Parser(tokens: Vector[Token]):
     current.kind match
       case Kind.Forall =>
         advance()
-        val names = parseBracketNames("stage or type variable")
+        val binders = parseStageBinders()
         expect(Kind.Dot, "`.`")
-        names.foldRight(parseTypeExpr()) { (name, acc) =>
-          if isLowerName(name) then TForallSt(name, acc) else TForallTy(name, acc)
+        binders.foldRight(parseTypeExpr()) { case ((name, constraints), body) =>
+          if isLowerName(name) then TForallSt(name, body, constraints).at()
+          else if constraints.isEmpty then TForallTy(name, body)
+          else fail("Type binders cannot have stage constraints")
         }
       case Kind.Exists =>
         advance()
@@ -752,15 +757,14 @@ private case class Parser(tokens: Vector[Token]):
     val lhs = parseAtType()
     if at(Kind.Arrow) then
       advance()
-      TFun(lhs, parseArrowType())
-    else
-      lhs
+      TFun(lhs, parseArrowType()).at()
+    else lhs
 
   private def parseAtType(): Type =
     val base = parseAtomicType()
     if at(Kind.At) then
       advance()
-      TAt(base.base, parseStage())
+      TAt(base.base, parseStageAnnotation())
     else base
 
   private def parseAtomicType(): Type =
@@ -811,7 +815,7 @@ private case class Parser(tokens: Vector[Token]):
         case t: Type => normalizeType(t)
         case _: Stage => Dyn
       })
-      case TForallSt(s, body) => TForallSt(s, normalizeType(body))
+      case TForallSt(s, body, constraints) => TForallSt(s, normalizeType(body), constraints)
       case other => other
     base.at(Dyn)
 
@@ -828,8 +832,10 @@ private case class Parser(tokens: Vector[Token]):
     while keepGoing do
       current.kind match
         case Kind.LBracket =>
-          parseBracketNames("stage or type variable").foreach { name =>
-            out += (if isLowerName(name) then HeaderBinder.Stage(name) else HeaderBinder.TypeParam(name))
+          parseStageBinders().foreach { case (name, constraints) =>
+            out += (if isLowerName(name) then HeaderBinder.Stage(name, constraints)
+              else if constraints.isEmpty then HeaderBinder.TypeParam(name)
+              else fail("Type binders cannot have stage constraints"))
           }
         case Kind.LParen =>
           advance()
@@ -845,8 +851,8 @@ private case class Parser(tokens: Vector[Token]):
   private def buildHeaderRhs(binders: List[HeaderBinder], retTy: Option[Type], body: Expr): Expr =
     var pendingRet = retTy
     binders.foldRight(body) {
-      case (HeaderBinder.Stage(name), acc) =>
-        ESLam(name, acc)
+      case (HeaderBinder.Stage(name, constraints), acc) =>
+        ESLam(name, acc, constraints)
       case (HeaderBinder.TypeParam(name), acc) =>
         ETLam(name, acc)
       case (HeaderBinder.Term(name, ty), acc) =>
@@ -857,28 +863,66 @@ private case class Parser(tokens: Vector[Token]):
 
   private def buildHeaderType(binders: List[HeaderBinder], retTy: Type): Type =
     binders.foldRight(retTy) {
-      case (HeaderBinder.Stage(name), acc) => TForallSt(name, acc)
+      case (HeaderBinder.Stage(name, constraints), acc) => TForallSt(name, acc, constraints)
       case (HeaderBinder.TypeParam(name), acc) => TForallTy(name, acc)
       case (HeaderBinder.Term(_, ty), acc) => TFun(ty, acc)
     }
 
   private def parseStage(): Stage =
+    var stage = parseStageAtom()
+    while at(Kind.StageJoin) do
+      advance()
+      stage = SJoin(stage, parseStageAtom())
+    stage
+
+  private def parseStageAtom(): Stage =
     current.kind match
       case Kind.IntLit =>
         val n = advance().lexeme.toInt
-        if n < 0 then fail("Stage indices must be non-negative")
+        if n != 1 && n != 2 then fail("Stage indices must be 1 or 2")
         SNum(n)
       case Kind.Identifier =>
         val name = parseIdentifier("stage variable")
         if isLowerName(name) then SVar(name)
         else fail(s"Stage variables must be lowercase; found `$name`")
+      case Kind.LParen =>
+        advance()
+        val stage = parseStage()
+        expect(Kind.RParen, "`)` after stage expression")
+        stage
       case _ =>
         fail("Expected a stage")
+
+  private def parseStageAnnotation(): Stage =
+    val stage = parseStageAtom()
+    if at(Kind.StageJoin) then
+      fail("Stage joins after `@` require parentheses, for example `@(1 | 2)`")
+    stage
+
+  private def parseStageBinders(): List[(String, List[StageConstraint])] =
+    expect(Kind.LBracket, "`[`")
+    val names = ArrayBuffer(parseIdentifier("stage variable"))
+    while at(Kind.Comma) do
+      advance()
+      names += parseIdentifier("stage variable")
+    val constraints = ArrayBuffer.empty[StageConstraint]
+    if at(Kind.Colon) then
+      advance()
+      def constraint(): StageConstraint =
+        val lower = parseStage()
+        expect(Kind.LessEq, "`<=` in a stage constraint")
+        StageConstraint(lower, parseStage())
+      constraints += constraint()
+      while at(Kind.Comma) do
+        advance()
+        constraints += constraint()
+    expect(Kind.RBracket, "`]`")
+    names.toList.init.map(_ -> Nil) :+ (names.last -> constraints.toList)
 
   private def parseOptionalStageValue(): Option[Stage] =
     if at(Kind.At) then
       advance()
-      Some(parseStage())
+      Some(parseStageAnnotation())
     else
       None
 
