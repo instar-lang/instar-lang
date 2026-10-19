@@ -255,12 +255,10 @@ private def renderType(ty: Type, parentPrec: Int): String =
     case TAt(t, s) =>
       maybeParens(s"${renderType(t, 2)} @ ${renderStage(s)}", parentPrec > 1)
 
-private def renderStage(stage: Stage, parentPrec: Int = 0): String =
+private def renderStage(stage: Stage): String =
   stage match
     case SNum(n) => n.toString
     case SVar(x) => x
-    case SJoin(a, b) =>
-      maybeParens(s"${renderStage(a, 1)} | ${renderStage(b, 2)}", parentPrec > 1)
 
 private def renderConstraints(constraints: List[StageConstraint]): String =
   if constraints.isEmpty then ""
@@ -269,7 +267,7 @@ private def renderConstraints(constraints: List[StageConstraint]): String =
 private def renderStageValue(stage: Option[Stage]): String =
   stage match
     case Some(SNum(1)) => ""
-    case Some(st) => s"@${renderStage(st, 2)}"
+    case Some(st) => s"@${renderStage(st)}"
     case None => ""
 
 private def renderOp(op: String, stage: Option[Stage]): String =
@@ -283,7 +281,7 @@ private def renderReturn(retTy: Option[Type]): String =
 private def renderLiftedFun(lam: ELam, stage: Stage, parentPrec: Int): String =
   val arg = lam.argTy.map(t => s": ${renderType(t, 0)}").getOrElse("")
   maybeParens(
-    s"fun@${renderStage(stage, 2)}(${lam.x}$arg)${renderReturn(lam.retTy)} => ${renderExpr(lam.body, 0)}",
+    s"fun@${renderStage(stage)}(${lam.x}$arg)${renderReturn(lam.retTy)} => ${renderExpr(lam.body, 0)}",
     parentPrec > 0,
   )
 
