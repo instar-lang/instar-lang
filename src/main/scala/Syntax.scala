@@ -31,10 +31,10 @@ case class StageConstraint(lower: Stage, upper: Stage)
 
 enum Type:
   case TUnit, TInt, TBool, TFloat
-  case TFun(t1: Type, t2: Type)
+  case TFun(t1: Type, t2: Type, effect: Stage = Sta)
   case TRef(t: Type)
   case TArr(t: Type)
-  case TForallSt(s: String, t: Type, constraints: List[StageConstraint] = Nil)
+  case TForallSt(s: String, t: Type, constraints: List[StageConstraint] = Nil, effect: Stage = Sta)
   case TAt(t: Type, s: Stage)
   // Experimental:
   // Forall && Existential
@@ -57,7 +57,7 @@ enum Type:
     if target == t.stage then t else TAt(t, target)
 
   def erase: Type = base match
-    case TFun(arg, ret) => TFun(arg.erase, ret.erase)
+    case TFun(arg, ret, _) => TFun(arg.erase, ret.erase)
     case TRef(inner) => TRef(inner.erase)
     case TArr(inner) => TArr(inner.erase)
     case TForallTy(x, body) => TForallTy(x, body.erase)
@@ -72,7 +72,8 @@ type Loc = Int
 
 enum Expr:
   var ty: Option[Type] = None
-  def withType(t: Type): Expr = { ty = Some(t); this }
+  var effect: Stage = Sta
+  def withType(t: Type, eff: Stage = effect): Expr = { ty = Some(t); effect = eff; this }
   case EUnit
   case ENum(i: Int)
   case EFloat(d: Double)
@@ -99,6 +100,7 @@ enum Expr:
   case EArrSet(a: Expr, i: Expr, v: Expr, st: Option[Stage])
   case EArrLen(a: Expr, st: Option[Stage])
   case EAscribe(e: Expr, asTy: Type)
+  case EEffCast(e: Expr, to: Stage)
   // Experimental:
   case ELoc(l: Loc)
   // Extend the language to allow programmers to inspect code values
@@ -143,6 +145,7 @@ extension (e: Expr)
       case ECon(_, args) => args.forall(_.isPure)
       case EMatch(scrutinee, cases) => scrutinee.isPure && cases.forall(_.body.isPure)
       case ETypeDecl(_, _, _, body) => body.isPure
+      case EEffCast(e, _) => e.isPure
       case _ => false
 
   def freeVar: Set[String] =
@@ -174,6 +177,7 @@ extension (e: Expr)
       case EArrSet(a, i, v, _) => a.freeVar ++ i.freeVar ++ v.freeVar
       case EArrLen(a, _) => a.freeVar
       case EAscribe(e, _) => e.freeVar
+      case EEffCast(e, _) => e.freeVar
       case EIsApp(e) => e.freeVar
       case ECon(_, args) => args.foldLeft(Set[String]())((acc, a) => acc ++ a.freeVar)
       case EMatch(scrutinee, cases) =>
@@ -230,6 +234,7 @@ extension (e: Expr)
         )
       case ETypeDecl(name, params, ctors, body) =>
         ETypeDecl(name, params, ctors, body.subst(from, to))
+      case EEffCast(e, eff) => EEffCast(e.subst(from, to), eff)
 
 given Conversion[Stage, Option[Stage]] = Some(_)
 
