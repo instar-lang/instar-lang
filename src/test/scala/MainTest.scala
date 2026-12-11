@@ -29,7 +29,7 @@ class MainTest extends FunSuite:
 
   test("main elaborates mixed-stage inline programs") {
     val out = captureStdout {
-      main(Array("--program", "run(1 + lift[2](2))"))
+      main(Array("--program", "run(lift[2](2) + 1)"))
     }
     assert(out.contains("Some(TInt)"))
     assert(out.linesIterator.toList.lastOption.contains("3"))

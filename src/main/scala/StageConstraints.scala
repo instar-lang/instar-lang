@@ -4,8 +4,8 @@ import instar.syntax.*
 import Stage.*
 import Type.*
 
-private[instar] object StageConstraints:
-  private type Assignment = Map[String, Int]
+object StageConstraints:
+  type Assignment = Map[String, Int]
 
   extension (constraints: List[StageConstraint])
     def implyStLeq(lower: Stage, upper: Stage): Boolean =
@@ -37,26 +37,26 @@ private[instar] object StageConstraints:
           constraints.implyTyEq(la, ra) && constraints.implyTyEq(lb, rb) && constraints.implyStEq(le, re)
         case (TRef(a), TRef(b)) => constraints.implyTyEq(a, b)
         case (TArr(a), TArr(b)) => constraints.implyTyEq(a, b)
-        case (TForallSt(x, a, ac, ae), TForallSt(y, b, bc, be)) =>
-          val z = Counter.fresh
-          val ac1 = Subst.constraints(ac, x, SVar(z))
-          val bc1 = Subst.constraints(bc, y, SVar(z))
+        case (TForallSt(s1, a, ac, ae), TForallSt(s2, b, bc, be)) =>
+          val fresh = Counter.fresh
+          val ac1 = Subst.constraints(ac, s1, SVar(fresh))
+          val bc1 = Subst.constraints(bc, s2, SVar(fresh))
           constraints.implyCsEq(ac1, bc1) &&
-            (constraints ++ ac1).implyTyEq(Subst.ty(a, x, SVar(z)), Subst.ty(b, y, SVar(z))) &&
-            (constraints ++ ac1).implyStEq(Stage.substitute(ae, x, SVar(z)), Stage.substitute(be, y, SVar(z)))
+            (constraints ++ ac1).implyTyEq(Subst.ty(a, s1, SVar(fresh)), Subst.ty(b, s2, SVar(fresh))) &&
+            (constraints ++ ac1).implyStEq(Stage.substitute(ae, s1, SVar(fresh)), Stage.substitute(be, s2, SVar(fresh)))
         case _ => false
 
-  private def allAssignments(variables: List[String]): Iterator[Assignment] = variables match
+  def allAssignments(variables: List[String]): Iterator[Assignment] = variables match
     case Nil => Iterator(Map.empty[String, Int])
     case name :: rest =>
       allAssignments(rest).flatMap { assignment =>
         Iterator(1, 2).map(stage => assignment + (name -> stage))
       }
 
-  private def satisfies(assignment: Assignment, constraint: StageConstraint): Boolean =
+  def satisfies(assignment: Assignment, constraint: StageConstraint): Boolean =
     evaluate(constraint.lower, assignment) <= evaluate(constraint.upper, assignment)
 
-  private def evaluate(stage: Stage, assignment: Assignment): Int = stage match
+  def evaluate(stage: Stage, assignment: Assignment): Int = stage match
     case Stage.SNum(1) => 1
     case Stage.SNum(2) => 2
     case Stage.SVar(name) => assignment(name)

@@ -29,7 +29,7 @@ case class Ctx(
     extended
   def constraints: List[StageConstraint] = stEnv.valuesIterator.flatten.toSet.toList
   def containsVar(x: String): Boolean = env.contains(x)
-  def containsStVar(x: String): Boolean = stEnv.contains(x)
+  def containsStVar(s: String): Boolean = stEnv.contains(s)
   def apply(x: String): Type = env(x)
 
 object WF:
@@ -38,10 +38,10 @@ object WF:
       case SNum(1) | SNum(2) => ()
       case SNum(n) => fail(s"unsupported stage $n; expected 1 or 2")
       case SVar(s) => assert(ctx.containsStVar(s), s"unbound stage variable `$s`")
-      case SJoin(a, b) =>
+      case SJoin(a, b) if effect =>
         WF(ctx, a, true)
         WF(ctx, b, true)
-      case SCase(c, a, b) =>
+      case SCase(c, a, b) if effect =>
         WF(ctx, c)
         WF(ctx, a, true)
         WF(ctx, b, true)
@@ -58,7 +58,7 @@ object WF:
         WF(ctx, effect, true)
         ctx.constraints.assertStLeq(st, arg.stage)
         ctx.constraints.assertStLeq(st, ret.stage)
-        assert((StageConstraint(Dyn, st) :: ctx.constraints).implyStEq(effect, Sta),
+        assert((StageConstraint(Dyn, st) :: ctx.constraints).implyStEq(effect, Pure),
           "a stage-2 function must have a pure latent effect")
       case TRef(inner) =>
         WF(ctx, inner)
@@ -82,49 +82,26 @@ def typeCheck(expr: Expr): Expr = new TypeChecker(Mode.Core).inferProgram(expr)
 
 class TypeChecker(mode: Mode):
   def inferProgram(expr: Expr): Expr =
-    if mode == Mode.Elab then Counter.reset()
+    Counter.reset()
     val typed = infer(Ctx(), expr)
-    if mode == Mode.Elab then
-      assert(Nil.implyStLeq(typed.effect, typed.ty.get.stage),
-        "top-level result stage is incompatible with the inferred effect")
+    assert(Nil.implyStLeq(typed.effect, typed.ty.get.stage),
+      "top-level result stage is incompatible with the inferred effect")
     typed
 
   def infer(ctx: Ctx, expr: Expr): Expr =
     expr match
-      case EUnit => EUnit.withType(TUnit, Sta)
+      case EUnit => EUnit.withType(TUnit, Pure)
       case ENum(i) => ENum(i).withType(TInt)
       case EBool(b) => EBool(b).withType(TBool)
       case EVar(x) =>
         assert(ctx.containsVar(x), s"unbound variable `$x`")
         EVar(x).withType(ctx(x))
-      case e: ELam =>
-        if mode == Mode.Elab then
-          e match
-            case ELam(x, Some(arg), body, retTy) =>
-              WF(ctx, arg)
-              val typed = retTy match
-                case Some(ret) =>
-                  WF(ctx, ret)
-                  check(ctx + (x -> arg), body, ret)
-                case None => infer(ctx + (x -> arg), body)
-              ELam(x, Some(arg), typed, typed.ty).withType(TFun(arg, typed.ty.get, typed.effect))
-            case _ => fail("cannot infer a lambda without a parameter type")
-        else
-          e match
-            case ELam(x, Some(arg), body, retTy) =>
-              WF(ctx, arg)
-              val typed = retTy match
-                case Some(ret) =>
-                  WF(ctx, ret)
-                  check(ctx + (x -> arg), body, ret)
-                case None => infer(ctx + (x -> arg), body)
-              ELam(x, Some(arg), typed, retTy).withType(TFun(arg, typed.ty.get, typed.effect))
-            case ELam(_, None, _, _) =>
-              val expected = e.ty.getOrElse(fail("cannot infer a core lambda without a parameter type"))
-              WF(ctx, expected)
-              check(ctx, e, expected)
-      case lam: ESLam if ctx.containsStVar(lam.s) => infer(ctx, freshenStageBinder(lam))
-      case ESLam(s, body, constraints) =>
+      case ELet(x, rhs, body) =>
+        val typedRhs = infer(ctx, rhs)
+        val typedBody = infer(ctx + (x -> typedRhs.ty.get), body)
+        ELet(x, typedRhs, typedBody).withType(typedBody.ty.get, typedRhs.effect | typedBody.effect)
+      case lam: ESLam =>
+        val ESLam(s, body, constraints) = freshenStageBinder(lam)
         val typed = infer(ctx + (s, constraints), body)
         ESLam(s, typed, constraints).withType(TForallSt(s, typed.ty.get, constraints, typed.effect))
       case ESApp(e, st) =>
@@ -137,61 +114,113 @@ class TypeChecker(mode: Mode):
             ESApp(typed, st).withType(Subst.ty(body, s, st),
               typed.effect | Stage.substitute(effect, s, st))
           case other => fail(s"expected a stage-polymorphic type, found $other")
-      case e: EApp =>
-        if mode == Mode.Elab && e.st.isEmpty then
-          val typed = infer(ctx, e.e1)
-          typed.ty.get.base match
-            case TFun(arg, ret, effect) =>
-              val argument = check(ctx, e.e2, arg)
-              EApp(typed, argument, Some(typed.ty.get.stage)).withType(ret,
-                typed.effect | argument.effect | effect | typed.ty.get.stage)
-            case _ => fail(s"expected a function, found ${typed.ty.get}")
-        else
-          val st = e.st.getOrElse(fail("core applications require an explicit stage"))
-          WF(ctx, st)
-          val typedFun = infer(ctx, e.e1)
-          val funTy = typedFun.ty.get
-          assert(ctx.constraints.implyStEq(funTy.stage, st),
-            s"function stage ${funTy.stage} does not match application stage $st")
-          funTy.base match
-            case TFun(arg, ret, effect) =>
-              val typedArg = check(ctx, e.e2, arg)
-              EApp(typedFun, typedArg, Some(st)).withType(ret, typedFun.effect | typedArg.effect | effect | st)
-            case _ => fail(s"expected a function, found $funTy")
-      case e: ELift =>
-        if mode == Mode.Elab then
-          WF(ctx, e.to)
-          coerceStage(ctx, infer(ctx, e.t), e.to)
-        else
-          val typed = infer(ctx, e.t)
-          val ty = typed.ty.get
-          val st = e.to
-          WF(ctx, st)
-          ctx.constraints.assertStLeq(ty.stage, st)
-          val target = ty.base match
-            case TInt | TBool | TUnit => ty.at(st)
-            case TFun(arg, ret, effect) =>
-              ctx.constraints.assertStLeq(st, arg.stage)
-              ctx.constraints.assertStLeq(st, ret.stage)
-              TFun(arg, ret, scase(st, effect, scase(ty.stage, Sta, effect))).at(st)
-            case _ => fail(s"cannot lift type $ty to $st")
-          ELift(typed, st).withType(target, scase(st, typed.effect, scase(ty.stage, Dyn, typed.effect)))
       case ERun(e) =>
         val typed = infer(Ctx(), e)
         assert(Nil.implyStEq(typed.ty.get.stage, Dyn), s"`run` expects stage 2, found ${typed.ty.get}")
         ERun(typed).withType(typed.ty.get.erase)
-      case EArrAlloc(_, _, _) | EArrGet(_, _, _) | EArrSet(_, _, _, _) | EArrLen(_, _) =>
-        fail("arrays are not implemented in the type checker yet")
-      case ETLam(_, _) | ETApp(_, _) =>
-        fail("type polymorphism (`tfun[T]` / `e[T]`) is not implemented in the type checker yet")
       case EPack(_, _) | EUnpack(_, _, _, _) =>
         fail("existential types (`pack` / `unpack`) are not implemented in the type checker yet")
-      case ETypeDecl(_, _, _, _) | ECon(_, _) | EMatch(_, _) =>
-        fail("ADTs are not implemented in the type checker yet")
-      case e: ELet =>
-        val rhs = infer(ctx, e.rhs)
-        val body = infer(ctx + (e.x -> rhs.ty.get), e.body)
-        ELet(e.x, rhs, body).withType(body.ty.get, rhs.effect | body.effect)
+      case ELoc(_) => fail("cannot type-check internal location expressions")
+      case EIsApp(e) =>
+        val typed = infer(ctx, e)
+        assert(ctx.constraints.implyStEq(typed.ty.get.stage, Dyn), "`isApp` expects stage 2")
+        EIsApp(typed).withType(TBool, typed.effect)
+      case ECBNApp(e1, e2) =>
+        val typedFun = infer(ctx, e1)
+        typedFun.ty.get.base match
+          case TFun(arg, ret, effect) =>
+            val typedArg = check(ctx, e2, arg)
+            ECBNApp(typedFun, typedArg).withType(ret,
+              typedFun.effect | typedArg.effect | effect | typedFun.ty.get.stage)
+          case other => fail(s"expected a function, found $other")
+      case EBNLam(x, Some(arg), body, retTy) =>
+        WF(ctx, arg)
+        val typed = retTy match
+          case Some(ret) =>
+            WF(ctx, ret)
+            check(ctx + (x -> arg), body, ret)
+          case None => infer(ctx + (x -> arg), body)
+        EBNLam(x, Some(arg), typed, typed.ty).withType(TFun(arg, typed.ty.get, typed.effect))
+      case EBNLam(_, None, _, _) => fail("cannot infer a by-name lambda without a parameter type")
+      case ELam(x, Some(arg), body, retTy) =>
+        WF(ctx, arg)
+        val typed = retTy match
+          case Some(ret) =>
+            WF(ctx, ret)
+            check(ctx + (x -> arg), body, ret)
+          case None => infer(ctx + (x -> arg), body)
+        val resultAnn = mode match
+          case Mode.Core => retTy
+          case Mode.Elab => typed.ty
+        ELam(x, Some(arg), typed, resultAnn).withType(TFun(arg, typed.ty.get, typed.effect))
+      case ELam(_, None, _, _) if mode == Mode.Core =>
+        fail("cannot infer a core lambda without a parameter type")
+      case ELam(_, None, _, _) =>
+        fail("cannot infer a lambda without a parameter type")
+      case EApp(fn, argExpr, None) if mode == Mode.Elab =>
+        val typed = infer(ctx, fn)
+        typed.ty.get.base match
+          case TFun(arg, ret, effect) =>
+            val argument = check(ctx, argExpr, arg)
+            EApp(typed, argument, Some(typed.ty.get.stage)).withType(ret,
+              typed.effect | argument.effect | effect | typed.ty.get.stage)
+          case _ => fail(s"expected a function, found ${typed.ty.get}")
+      case EApp(fn, argExpr, Some(st)) =>
+        WF(ctx, st)
+        val typedFun = infer(ctx, fn)
+        val funTy = typedFun.ty.get
+        assert(ctx.constraints.implyStEq(funTy.stage, st),
+          s"function stage ${funTy.stage} does not match application stage $st")
+        funTy.base match
+          case TFun(arg, ret, effect) =>
+            val typedArg = check(ctx, argExpr, arg)
+            EApp(typedFun, typedArg, Some(st)).withType(ret, typedFun.effect | typedArg.effect | effect | st)
+          case _ => fail(s"expected a function, found $funTy")
+      case EApp(_, _, None) =>
+        fail("core applications require an explicit stage")
+      case EBinOp(_, _, _, None) if mode == Mode.Core =>
+        fail("core binary operations require an explicit stage")
+      case EBinOp(op, lhs, rhs, stage) =>
+        stage.foreach(st => WF(ctx, st))
+        val typed = infer(ctx, lhs)
+        val st = stage.getOrElse(typed.ty.get.stage)
+        val (arg, ret) = inferBinOp(op, st)
+        val left = mode match
+          case Mode.Elab => coerce(ctx, typed, arg)
+          case Mode.Core =>
+            assert(ctx.constraints.implyTyEq(typed.ty.get, arg), s"expected $arg, found ${typed.ty.get}")
+            typed
+        val right = check(ctx, rhs, arg)
+        EBinOp(op, left, right, Some(st)).withType(ret, left.effect | right.effect | st)
+      case EUnaryOp(_, _, None) if mode == Mode.Core =>
+        fail("core unary operations require an explicit stage")
+      case EUnaryOp(op, operandExpr, stage) =>
+        stage.foreach(st => WF(ctx, st))
+        val typed = infer(ctx, operandExpr)
+        val st = stage.getOrElse(typed.ty.get.stage)
+        val (arg, ret) = inferUnaryOp(op, st)
+        val operand = mode match
+          case Mode.Elab => coerce(ctx, typed, arg)
+          case Mode.Core =>
+            assert(ctx.constraints.implyTyEq(typed.ty.get, arg), s"expected $arg, found ${typed.ty.get}")
+            typed
+        EUnaryOp(op, operand, Some(st)).withType(ret, operand.effect | st)
+      case ELift(operand, st) =>
+        val typed = infer(ctx, operand)
+        val ty = typed.ty.get
+        WF(ctx, st)
+        ctx.constraints.assertStLeq(ty.stage, st)
+        val targetTy = ty.base match
+          case TInt | TBool | TUnit => ty.at(st)
+          case TFun(arg, ret, effect) =>
+            ctx.constraints.assertStLeq(st, arg.stage)
+            ctx.constraints.assertStLeq(st, ret.stage)
+            TFun(arg, ret, st ? (effect, Pure)).at(st)
+          case _ => fail(s"cannot lift type $ty to $st")
+        val lifted = ELift(typed, st).withType(targetTy, st ? (typed.effect, ty.stage ? (CodeGen, typed.effect)))
+        mode match
+          case Mode.Core => lifted
+          case Mode.Elab => if ctx.constraints.implyTyEq(ty, targetTy) then typed else lifted
       case e: ELetRec =>
         if mode == Mode.Elab then
           e.rhs match
@@ -256,167 +285,90 @@ class TypeChecker(mode: Mode):
           val rhs = check(recursive, e.rhs, recTy)
           val body = infer(recursive, e.body)
           ELetRec(e.f, rhs, body, Some(st)).withType(body.ty.get, rhs.effect | body.effect | st)
-      case e: ECond =>
-        if mode == Mode.Elab then
-          val cond = e.st match
-            case Some(st) =>
-              WF(ctx, st)
-              check(ctx, e.e1, TBool.at(st))
-            case None => infer(ctx, e.e1)
-          assert(cond.ty.get.base == TBool, s"expected a Boolean condition, found ${cond.ty.get}")
-          val thn = infer(ctx, e.e2)
-          val els = infer(ctx, e.e3)
-          val stage = cond.ty.get.stage | thn.ty.get.stage | els.ty.get.stage
-          val left = coerceStage(ctx, thn, stage)
-          val right = coerce(ctx, els, left.ty.get)
-          ECond(cond, left, right, Some(cond.ty.get.stage)).withType(left.ty.get,
-            cond.effect | left.effect | right.effect | cond.ty.get.stage)
-        else
-          val st = e.st.getOrElse(fail("core conditionals require an explicit stage"))
-          WF(ctx, st)
-          val cond = check(ctx, e.e1, TBool.at(st))
-          val thn = infer(ctx, e.e2)
-          val els = check(ctx, e.e3, thn.ty.get)
-          ctx.constraints.assertStLeq(st, thn.ty.get.stage)
-          ECond(cond, thn, els, Some(st)).withType(thn.ty.get,
-            scase(st, cond.effect | thn.effect | els.effect, Dyn))
-      case e: EBinOp =>
-        if mode == Mode.Elab && e.st.isEmpty then
-          val left = infer(ctx, e.e1)
-          val right = infer(ctx, e.e2)
-          assert(left.ty.get.base == TInt && right.ty.get.base == TInt, "binary operations require Int operands")
-          val st = left.ty.get.stage | right.ty.get.stage
-          val l = coerceStage(ctx, left, st)
-          val r = coerceStage(ctx, right, st)
-          val (_, ret) = inferBinOp(e.op, l.ty.get.stage)
-          EBinOp(e.op, l, r, Some(st)).withType(ret, l.effect | r.effect | st)
-        else
-          val st = e.st.getOrElse(fail("core binary operations require an explicit stage"))
-          WF(ctx, st)
-          val (arg, ret) = inferBinOp(e.op, st)
-          val left = check(ctx, e.e1, arg)
-          val right = check(ctx, e.e2, arg)
-          EBinOp(e.op, left, right, Some(st)).withType(ret, left.effect | right.effect | st)
-      case e: EUnaryOp =>
-        if mode == Mode.Elab && e.st.isEmpty then
-          val typed = infer(ctx, e.e)
-          val (arg, ret) = inferUnaryOp(e.op, typed.ty.get.stage)
-          val operand = coerce(ctx, typed, arg)
-          EUnaryOp(e.op, operand, Some(arg.stage)).withType(ret, operand.effect | arg.stage)
-        else
-          val st = e.st.getOrElse(fail("core unary operations require an explicit stage"))
-          WF(ctx, st)
-          val (arg, ret) = inferUnaryOp(e.op, st)
-          val typed = check(ctx, e.e, arg)
-          EUnaryOp(e.op, typed, Some(st)).withType(ret, typed.effect | st)
-      case e: EAlloc =>
-        val st = e.st.getOrElse(if mode == Mode.Elab then Sta else fail("core allocations require an explicit stage"))
+      case ECond(condition, thenExpr, elseExpr, stage) if mode == Mode.Elab =>
+        val cond = stage match
+          case Some(st) =>
+            WF(ctx, st)
+            check(ctx, condition, TBool.at(st))
+          case None => infer(ctx, condition)
+        assert(cond.ty.get.base == TBool, s"expected a Boolean condition, found ${cond.ty.get}")
+        val thn = infer(ctx, thenExpr)
+        ctx.constraints.assertStLeq(cond.ty.get.stage, thn.ty.get.stage)
+        val els = check(ctx, elseExpr, thn.ty.get)
+        ECond(cond, thn, els, Some(cond.ty.get.stage)).withType(thn.ty.get,
+          cond.effect | thn.effect | els.effect | cond.ty.get.stage)
+      case ECond(condition, thenExpr, elseExpr, Some(st)) =>
         WF(ctx, st)
-        val typed = infer(ctx, e.e)
+        val cond = check(ctx, condition, TBool.at(st))
+        val thn = infer(ctx, thenExpr)
+        val els = check(ctx, elseExpr, thn.ty.get)
+        ctx.constraints.assertStLeq(st, thn.ty.get.stage)
+        ECond(cond, thn, els, Some(st)).withType(thn.ty.get,
+          st ? (cond.effect | thn.effect | els.effect, CodeGen))
+      case ECond(_, _, _, None) =>
+        fail("core conditionals require an explicit stage")
+      case EAlloc(_, None) if mode == Mode.Core =>
+        fail("core allocations require an explicit stage")
+      case EAlloc(operand, stage) =>
+        val st = stage.getOrElse(Sta)
+        WF(ctx, st)
+        val typed = infer(ctx, operand)
         ctx.constraints.assertStLeq(st, typed.ty.get.stage)
         EAlloc(typed, Some(st)).withType(TRef(typed.ty.get).at(st), typed.effect | st)
-      case e: EDeref =>
-        val st = e.st.getOrElse(if mode == Mode.Elab then Sta else fail("core dereferences require an explicit stage"))
+      case EDeref(_, None) if mode == Mode.Core =>
+        fail("core dereferences require an explicit stage")
+      case EDeref(operand, stage) =>
+        val st = stage.getOrElse(Sta)
         WF(ctx, st)
-        val typed = infer(ctx, e.e)
+        val typed = infer(ctx, operand)
         val ty = typed.ty.get
         assert(ctx.constraints.implyStEq(ty.stage, st), s"reference stage ${ty.stage} does not match dereference stage $st")
         ty.base match
           case TRef(elem) => EDeref(typed, Some(st)).withType(elem, typed.effect | st)
           case _ => fail(s"`!` expects a reference, found $ty")
-      case e: EAssign =>
-        val st = e.st.getOrElse(if mode == Mode.Elab then Sta else fail("core assignments require an explicit stage"))
+      case EAssign(_, _, None) if mode == Mode.Core =>
+        fail("core assignments require an explicit stage")
+      case EAssign(ref, value, stage) =>
+        val st = stage.getOrElse(Sta)
         WF(ctx, st)
-        val typed = infer(ctx, e.e1)
+        val typed = infer(ctx, ref)
         val ty = typed.ty.get
         assert(ctx.constraints.implyStEq(ty.stage, st), s"reference stage ${ty.stage} does not match assignment stage $st")
         ty.base match
           case TRef(elem) =>
-            val rhs = check(ctx, e.e2, elem)
+            val rhs = check(ctx, value, elem)
             EAssign(typed, rhs, Some(st)).withType(TUnit.at(st), typed.effect | rhs.effect | st)
           case _ => fail(s"`:=` expects a reference on the left, found $ty")
-      case e: EAscribe =>
-        if mode == Mode.Elab then
-          WF(ctx, e.asTy)
-          check(ctx, e.e, e.asTy)
-        else
-          WF(ctx, e.asTy)
-          val typed = check(ctx, e.e, e.asTy)
-          EAscribe(typed, e.asTy).withType(e.asTy, typed.effect)
-      case ELoc(_) => fail("cannot type-check internal location expressions")
-      case EIsApp(e) =>
-        val typed = infer(ctx, e)
-        assert(ctx.constraints.implyStEq(typed.ty.get.stage, Dyn), "`isApp` expects stage 2")
-        EIsApp(typed).withType(TBool, typed.effect)
-      case ECBNApp(e1, e2) =>
-        val typedFun = infer(ctx, e1)
-        typedFun.ty.get.base match
-          case TFun(arg, ret, effect) =>
-            val typedArg = check(ctx, e2, arg)
-            ECBNApp(typedFun, typedArg).withType(ret,
-              typedFun.effect | typedArg.effect | effect | typedFun.ty.get.stage)
-          case other => fail(s"expected a function, found $other")
-      case EBNLam(x, Some(arg), body, retTy) =>
-        WF(ctx, arg)
-        val typed = retTy match
-          case Some(ret) =>
-            WF(ctx, ret)
-            check(ctx + (x -> arg), body, ret)
-          case None => infer(ctx + (x -> arg), body)
-        EBNLam(x, Some(arg), typed, typed.ty).withType(TFun(arg, typed.ty.get, typed.effect))
-      case EBNLam(_, None, _, _) => fail("cannot infer a by-name lambda without a parameter type")
+      case EArrAlloc(_, _, _) | EArrGet(_, _, _) | EArrSet(_, _, _, _) | EArrLen(_, _) =>
+        fail("arrays are not implemented in the type checker yet")
+      case EAscribe(operand, asTy) =>
+        WF(ctx, asTy)
+        val typed = check(ctx, operand, asTy)
+        (mode, typed) match
+          case (Mode.Core, _) => EAscribe(typed, asTy).withType(asTy, typed.effect)
+          case (Mode.Elab, _) => typed
+      case ETLam(_, _) | ETApp(_, _) =>
+        fail("type polymorphism (`tfun[T]` / `e[T]`) is not implemented in the type checker yet")
+      case ETypeDecl(_, _, _, _) | ECon(_, _) | EMatch(_, _) =>
+        fail("ADTs are not implemented in the type checker yet")
 
   def check(ctx: Ctx, expr: Expr, expected: Type): Expr =
-    if mode == Mode.Elab then coerce(ctx, infer(ctx, expr), expected)
-    else expr match
-      case ELam(x, None, body, retTy) =>
-        expected.base match
-          case TFun(arg, ret, effect) =>
-            assert(ctx.constraints.implyStEq(expected.stage, Sta), "a core lambda must be at stage 1")
-            retTy.foreach { ty =>
-              WF(ctx, ty)
-              assert(ctx.constraints.implyTyEq(ty, ret), s"lambda result annotation $ty does not match $ret")
-            }
-            val typed = check(ctx + (x -> arg), body, ret)
-            assert(ctx.constraints.implyStEq(typed.effect, effect), "lambda body effect does not match its type")
-            ELam(x, None, typed, retTy).withType(expected)
-          case _ => fail(s"expected a function type for a core lambda, found $expected")
-      case _ =>
-        val typed = infer(ctx, expr)
+    val typed = infer(ctx, expr)
+    mode match
+      case Mode.Elab => coerce(ctx, typed, expected)
+      case Mode.Core =>
         assert(ctx.constraints.implyTyEq(typed.ty.get, expected),
           s"type mismatch: found ${typed.ty.get}, expected $expected")
-        typed.withType(expected)
+        typed
 
-  private def coerceStage(ctx: Ctx, expr: Expr, stage: Stage): Expr =
-    val from = expr.ty.get
-    if ctx.constraints.implyStEq(from.stage, stage) then expr
-    else
-      ctx.constraints.assertStLeq(from.stage, stage)
-      from.base match
-        case TInt | TBool | TUnit =>
-          ELift(expr, stage).withType(from.at(stage),
-            expr.effect | scase(stage, Sta, scase(from.stage, Dyn, Sta)))
-        case TFun(arg, ret, effect) =>
-          ctx.constraints.assertStLeq(stage, arg.stage)
-          val f = Counter.fresh
-          val x = Counter.fresh
-          val inner = ctx + (f -> from) + (x -> arg)
-          val call = EApp(EVar(f).withType(from), EVar(x).withType(arg), Some(from.stage)).withType(ret, effect | from.stage)
-          val body = coerceStage(inner, call, stage | ret.stage)
-          val bodyEffect = body.effect
-          val latent = scase(stage, bodyEffect, Sta)
-          val target = TFun(arg, body.ty.get, latent).at(stage)
-          val lam = ELam(x, Some(arg), body, body.ty).withType(TFun(arg, body.ty.get, bodyEffect))
-          val lifted = ELift(lam, stage).withType(target, stage)
-          ELet(f, expr, lifted).withType(target, expr.effect | stage)
-        case _ => fail(s"cannot promote type $from to $stage")
-
-  private def coerce(ctx: Ctx, expr: Expr, expected: Type): Expr =
+  def coerce(ctx: Ctx, expr: Expr, expected: Type): Expr =
     val from = expr.ty.get
     if ctx.constraints.implyTyEq(from, expected) then expr.withType(expected)
     else (from.base, expected.base) match
       case (TInt, TInt) | (TBool, TBool) | (TUnit, TUnit) =>
-        coerceStage(ctx, expr, expected.stage).withType(expected)
+        ctx.constraints.assertStLeq(from.stage, expected.stage)
+        ELift(expr, expected.stage).withType(expected,
+          expr.effect | (expected.stage ? (Pure, from.stage ? (CodeGen, Pure))))
       case (TFun(fromArg, fromRet, fromEffect), TFun(toArg, toRet, toEffect)) =>
         ctx.constraints.assertStLeq(from.stage, expected.stage)
         ctx.constraints.assertStLeq(expected.stage, toArg.stage)
@@ -428,10 +380,9 @@ class TypeChecker(mode: Mode):
         val call = EApp(EVar(f).withType(from), arg, Some(from.stage)).withType(fromRet, arg.effect | fromEffect | from.stage)
         val body = coerce(inner, call, toRet)
         val bodyEffect = body.effect
-        ctx.constraints.assertStLeq(scase(expected.stage, bodyEffect, Sta), toEffect)
-        val castEffect = bodyEffect | toEffect
-        val cast = body
-        val lam = ELam(x, Some(toArg), cast, Some(toRet)).withType(TFun(toArg, toRet, castEffect))
+        ctx.constraints.assertStLeq(expected.stage ? (bodyEffect, Pure), toEffect)
+        val latent = bodyEffect | toEffect
+        val lam = ELam(x, Some(toArg), body.withType(toRet, latent), Some(toRet)).withType(TFun(toArg, toRet, latent))
         val lifted = ELift(lam, expected.stage).withType(expected, expected.stage)
         ELet(f, expr, lifted).withType(expected, expr.effect | expected.stage)
       case (TForallSt(s, body, constraints, effect), TForallSt(t, target, targetCs, targetEffect)) =>
@@ -446,9 +397,9 @@ class TypeChecker(mode: Mode):
         val call = ESApp(EVar(f).withType(from), stage).withType(Subst.ty(body, s, stage), sourceEffect)
         val converted = coerce(inner, call, Subst.ty(target, t, stage))
         inner.constraints.assertStLeq(converted.effect, expectedEffect)
-        val cast = converted
-        val lam = ESLam(fresh, cast, cs).withType(TForallSt(fresh, cast.ty.get, cs, expectedEffect))
-        ELet(f, expr, lam).withType(expected, expr.effect | Sta)
+        converted.withType(converted.ty.get, expectedEffect)
+        val lam = ESLam(fresh, converted, cs).withType(TForallSt(fresh, converted.ty.get, cs, expectedEffect))
+        ELet(f, expr, lam).withType(expected, expr.effect | Pure)
       case _ => fail(s"cannot coerce type $from to $expected")
 
 object Subst:
@@ -461,7 +412,11 @@ object Subst:
     def expr(t: Expr): Expr = Subst.expr(t, from, to)
     def ty(t: Type): Type = Subst.ty(t, from, to)
     val result = e match
-      case EUnit | ENum(_) | EBool(_) | EVar(_) | ELoc(_) => e
+      case EUnit => return EUnit
+      case e: ENum => e.copy()
+      case e: EBool => e.copy()
+      case e: EVar => e.copy()
+      case e: ELoc => e.copy()
       case ESLam(s, _, _) if s == from => return e
       case ESLam(s, body, cs) => ESLam(s, expr(body), constraints(cs, from, to))
       case ESApp(t, s) => ESApp(expr(t), stage(s))
@@ -498,12 +453,12 @@ object Subst:
         ty(renamed, from, to)
       case TForallSt(s, t, cs, eff) => TForallSt(s, ty(t, from, to), constraints(cs, from, to), Stage.substitute(eff, from, to))
 
-private def freshenStageBinder(lam: ESLam): Expr =
+def freshenStageBinder(lam: ESLam): ESLam =
   val fresh = Counter.fresh
   ESLam(fresh, Subst.expr(lam.body, lam.s, SVar(fresh)),
     Subst.constraints(lam.constraints, lam.s, SVar(fresh)))
 
-private def inferBinOp(op: String, st: Stage): (Type, Type) =
+def inferBinOp(op: String, st: Stage): (Type, Type) =
   op match
     case "+" | "-" | "*" | "/" =>
       (TInt.at(st), TInt.at(st))
@@ -511,13 +466,13 @@ private def inferBinOp(op: String, st: Stage): (Type, Type) =
       (TInt.at(st), TBool.at(st))
     case _ => fail(s"unsupported binary operator `$op`")
 
-private def inferUnaryOp(op: String, st: Stage): (Type, Type) =
+def inferUnaryOp(op: String, st: Stage): (Type, Type) =
   op match
     case "-" => (TInt.at(st), TInt.at(st))
     case _ => fail(s"unsupported unary operator `$op`")
 
-private def fail(message: String): Nothing =
+def fail(message: String): Nothing =
   throw TypeException(message)
 
-private def assert(cond: Boolean, message: => String): Unit =
+def assert(cond: Boolean, message: => String): Unit =
   if (!cond) then throw TypeException(message)

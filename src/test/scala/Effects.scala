@@ -32,8 +32,8 @@ class EffectElaborationTest extends FunSuite:
     }
   }
 
-  test("function promotion recursively promotes a static result") {
-    val typed = elaborate(parse("lift[2](fun(x: Int@2) => 0)"))
+  test("function coercion recursively promotes a static result") {
+    val typed = elaborate(parse("(fun(x: Int@2) => 0: (Int@2 -> Int@2)@2)"))
     assertEquals(pretty.expr(typed),
       "let $s0 (x: Int @ 2): Int = 0 in fun@2($s1: Int @ 2): Int @ 2 => lift[2]($s0 $s1)")
     assert(Nil.implyTyEq(typed.ty.get, TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
@@ -41,14 +41,14 @@ class EffectElaborationTest extends FunSuite:
     val checked = typeCheck(typed)
     assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
     assert(Nil.implyStEq(checked.effect, typed.effect))
-    assertEquals(instar.interp.eval(elaborate(parse("run(lift[2](fun(x: Int@2) => 0)(3))")))._1,
+    assertEquals(instar.interp.eval(elaborate(parse("run((fun(x: Int@2) => 0: (Int@2 -> Int@2)@2)(3))")))._1,
       Value.VNum(0))
   }
 
-  test("arithmetic joins independent symbolic operand stages") {
-    val typed = elaborate(parse("sfun[a, b] => fun(x: Int@a) => fun(y: Int@b) => x + y"))
+  test("arithmetic checks a constrained right operand against the left stage") {
+    val typed = elaborate(parse("sfun[a, b: b <= a] => fun(x: Int@a) => fun(y: Int@b) => x + y"))
     assertEquals(pretty.expr(typed),
-      "sfun[a, b] => fun(x: Int @ a): Int @ b ->[(((1 | case((a | b), 1, case(a, 2, 1))) | (1 | case((a | b), 1, case(b, 2, 1)))) | (a | b))] Int @ (a | b) => fun(y: Int @ b): Int @ (a | b) => lift[(a | b)](x) +@(a | b) lift[(a | b)](y)")
+      "sfun[$s0] => sfun[$s1: $s1 <= $s0] => fun(x: Int @ $s0): Int @ $s1 ->[((1 | (1 | case($s0, 1, case($s1, 2, 1)))) | $s0)] Int @ $s0 => fun(y: Int @ $s1): Int @ $s0 => x +@$s0 lift[$s0](y)")
     val checked = typeCheck(typed)
     assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
     assert(Nil.implyStEq(checked.effect, typed.effect))
@@ -65,10 +65,10 @@ class EffectElaborationTest extends FunSuite:
     assert(Nil.implyStEq(checked.effect, typed.effect))
   }
 
-  test("forall coercion strengthens a contract and bounds its body effect") {
+  test("forall coercion strengthens a contract without casting its body") {
     val typed = elaborate(parse("(sfun[s] => 7: forall[t: t <= 1]. Int)"))
     assertEquals(pretty.expr(typed),
-      "let $s1[s] = 7 in sfun[$s2: $s2 <= 1] => $s1[$s2]")
+      "let $s2[$s0] = 7 in sfun[$s3: $s3 <= 1] => $s2[$s3]")
     assert(Nil.implyTyEq(typed.ty.get, parseType("forall[t: t <= 1]. Int")))
     val checked = typeCheck(typed)
     assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
@@ -77,7 +77,7 @@ class EffectElaborationTest extends FunSuite:
 
   test("forall coercion permits a larger latent effect") {
     val typed = elaborate(parse("(sfun[s] => 1: forall[t] =>[2] Int)"))
-    assertEquals(pretty.expr(typed), "let $s1[s] = 1 in sfun[$s2] => $s1[$s2]")
+    assertEquals(pretty.expr(typed), "let $s2[$s0] = 1 in sfun[$s3] => $s2[$s3]")
     assert(Nil.implyTyEq(typed.ty.get, parseType("forall[t] =>[2] Int")))
     val checked = typeCheck(typed)
     assert(Nil.implyTyEq(checked.ty.get, parseType("forall[t]. Int")))
@@ -94,13 +94,14 @@ class EffectElaborationTest extends FunSuite:
     assert(Nil.implyStEq(checked.effect, typed.effect))
   }
 
-  test("stage cases select their branch during staging") {
-    val typed = elaborate(ELift(ENum(1), scase(Sta, Dyn, Sta)))
+  test("stage cases remain available in latent effects") {
+    val typed = elaborate(parse("(sfun[s] => (fun(x: Int) => x: Int ->[case(s, 1, 2)] Int))[2]"))
     assertEquals(pretty.expr(typed),
-      "lift[2](1)")
-    assert(Nil.implyTyEq(typed.ty.get, TInt.at(Dyn)))
-    assert(Nil.implyStEq(typed.effect, Dyn))
-    assertEquals(instar.interp.eval(ERun(typed))._1, Value.VNum(1))
+      "(sfun[$s0] => let $s1 (x: Int): Int = x in lift[1](fun($s2: Int): Int => $s1 $s2))[2]")
+    assertEquals(typed.ty, Some(TFun(TInt, TInt, Dyn)))
+    assertEquals(typed.effect, Sta)
+    val checked = typeCheck(typed)
+    assert(Nil.implyTyEq(checked.ty.get, TFun(TInt, TInt, Pure)))
   }
 
   test("let keeps a dynamic body after a static binding") {
@@ -113,7 +114,7 @@ class EffectElaborationTest extends FunSuite:
   test("forall coercion converts its result under the target contract") {
     val typed = elaborate(parse("(sfun[s] => 1: forall[t] =>[t] Int@t)"))
     assertEquals(pretty.expr(typed),
-      "let $s1[s] = 1 in sfun[$s2] => lift[$s2]($s1[$s2])")
+      "let $s2[$s0] = 1 in sfun[$s3] => lift[$s3]($s2[$s3])")
     assert(Nil.implyTyEq(typed.ty.get, parseType("forall[t] =>[t] Int@t")))
     val checked = typeCheck(typed)
     assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
@@ -124,21 +125,21 @@ class EffectElaborationTest extends FunSuite:
 
   test("stage application substitutes latent effects") {
     val typed = elaborate(parse("(sfun[s] => fun(x: Int) => lift[s](x))[2]"))
-    assertEquals(pretty.expr(typed), "(sfun[s] => fun(x: Int): Int @ s => lift[s](x))[2]")
+    assertEquals(pretty.expr(typed), "(sfun[$s0] => fun(x: Int): Int @ $s0 => lift[$s0](x))[2]")
     assert(Nil.implyTyEq(typed.ty.get, TFun(TInt, TInt.at(Dyn), Dyn)))
     assert(Nil.implyStEq(typed.effect, Sta))
     val checked = typeCheck(typed)
     assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
   }
 
-  test("stage substitution folds joins and effects after instantiation") {
-    val typed = elaborate(ESApp(ESLam("s", ELift(ENum(1), SVar("s") | Dyn), Nil), Sta))
-    assertEquals(pretty.expr(typed), "(sfun[s] => lift[(s | 2)](1))[1]")
-    assertEquals(typed.ty, Some(TInt.at(Dyn)))
-    assertEquals(typed.effect, Dyn)
+  test("stage substitution folds joins in latent effects") {
+    val typed = elaborate(parse("(sfun[s] => (fun(x: Int) => x: Int ->[s | 2] Int))[1]"))
+    assertEquals(pretty.expr(typed),
+      "(sfun[$s0] => let $s1 (x: Int): Int = x in lift[1](fun($s2: Int): Int => $s1 $s2))[1]")
+    assertEquals(typed.ty, Some(TFun(TInt, TInt, Dyn)))
+    assertEquals(typed.effect, Sta)
     val checked = typeCheck(typed)
-    assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
-    assert(Nil.implyStEq(checked.effect, typed.effect))
+    assert(Nil.implyTyEq(checked.ty.get, TFun(TInt, TInt, Pure)))
   }
 
   test("conditionals coerce different function results to the first branch type") {
@@ -162,6 +163,35 @@ class EffectElaborationTest extends FunSuite:
   }
 
 class EffectNegativeTest extends FunSuite:
+  test("typing rejects compound stages constructed outside the parser") {
+    intercept[TypeException] { elaborate(ELift(ENum(1), SJoin(Sta, Dyn))) }
+    intercept[TypeException] { elaborate(EAscribe(ENum(1), TAt(TInt, SCase(Sta, Sta, Dyn)))) }
+    intercept[TypeException] {
+      elaborate(EAscribe(ELam("x", Some(TInt), EVar("x"), None),
+        TFun(TInt, TInt, SCase(SJoin(Sta, Dyn), Sta, Dyn))))
+    }
+  }
+
+  test("core checking requires equivalent latent effects") {
+    intercept[TypeException] {
+      typeCheck(parse("(fun(x: Int) => x: Int ->[2] Int)"))
+    }
+    intercept[TypeException] {
+      typeCheck(parse("(sfun[s] => 1: forall[t] =>[2] Int)"))
+    }
+    intercept[TypeException] {
+      typeCheck(parse("(fun(x: Int) => lift[2](x): Int -> Int@2)"))
+    }
+    intercept[TypeException] {
+      typeCheck(parse("(sfun[s] => lift[s](1): forall[t]. Int@t)"))
+    }
+  }
+
+  test("explicit lifting cannot change function component types") {
+    intercept[TypeException] { elaborate(parse("lift[2](fun(x: Int@2) => 0)")) }
+    intercept[TypeException] { elaborate(parse("lift[2](fun(x: Int) => lift[2](x))")) }
+  }
+
   test("program results must accommodate their effects") {
     intercept[TypeException] { elaborate(parse("let x = lift[2](1) in 2")) }
     intercept[TypeException] { elaborate(parse("(fun(x: Int@2) => 0)(1)")) }
@@ -182,7 +212,8 @@ class EffectNegativeTest extends FunSuite:
     intercept[TypeException] { elaborate(parse("fix f: Int -> Int. fun(x: Int): Bool => x")) }
   }
 
-  test("effects and compound stages must be scoped") {
+  test("latent effect expressions must be scoped") {
     intercept[TypeException] { elaborate(parse("fun(x: Int ->[missing] Int) => x")) }
     intercept[TypeException] { elaborate(parse("fun(x: Int ->[1 | missing] Int) => x")) }
+    intercept[TypeException] { elaborate(parse("fun(x: Int ->[case(missing, 1, 2)] Int) => x")) }
   }

@@ -1,7 +1,7 @@
 (letrec power: forall[s]. Int@s -> Int ->[s] Int@s =
   sfun[s] => fun(x: Int@s) => fun(n: Int): Int@s =>
   if n == 0
-  then 1
+  then (1: Int@s)
   else x * power[s] x (n - 1) in
 fun(unit: Unit) =>
 let power3 =
