@@ -690,7 +690,7 @@ trait Stream52Base extends SurfaceBase {
   // LMS:
   //   def incr[R[+_]](r: R[IntRef]): R[Unit]
   protected val incrDecl: String = """
-  let incr[s](r: Ref[Int] @ s): Unit @ s =
+  let incr[s](r: Ref[Int @ s] @ s): Unit @ s =
     r :=@s (!@s r +@s lift[s](1)) in
   """
 
@@ -716,10 +716,10 @@ trait Stream52Base extends SurfaceBase {
   */
   protected val ofArrDecl: String = """
   let of_arr[A, s](arr: Array[A] @ s): StStream[A, s] =
-    let init[W](k: Pair[Ref[Int] @ s, Array[A] @ s] -> W @ s): W @ s =
-      k(MkPair[Ref[Int] @ s, Array[A] @ s](ref@s(lift[s](0)), arr)) in
+    let init[W](k: Pair[Ref[Int @ s] @ s, Array[A] @ s] -> W @ s): W @ s =
+      k(MkPair[Ref[Int @ s] @ s, Array[A] @ s](ref@s(lift[s](0)), arr)) in
 
-    let step[W](state: Pair[Ref[Int] @ s, Array[A] @ s])
+    let step[W](state: Pair[Ref[Int @ s] @ s, Array[A] @ s])
         (k: StreamShape[A @ s, Unit] -> W @ s): W @ s =
       match state with
       | MkPair(i, a) =>
@@ -731,10 +731,10 @@ trait Stream52Base extends SurfaceBase {
           k(Nil[A@s, Unit]) in
 
     MkStStream[A, s](pack [
-      Pair[Ref[Int] @ s, Array[A] @ s],
+      Pair[Ref[Int @ s] @ s, Array[A] @ s],
       MkPair[
-        forall[W]. (Pair[Ref[Int] @ s, Array[A] @ s] -> W@s) -> W@s,
-        forall[W]. Pair[Ref[Int] @ s, Array[A] @ s] -> (StreamShape[A@s, Unit] -> W@s) -> W@s
+        forall[W]. (Pair[Ref[Int @ s] @ s, Array[A] @ s] -> W@s) -> W@s,
+        forall[W]. Pair[Ref[Int @ s] @ s, Array[A] @ s] -> (StreamShape[A@s, Unit] -> W@s) -> W@s
       ](init, step)
     ]) in
   """
@@ -833,6 +833,12 @@ trait Stream52Base extends SurfaceBase {
 }
 
 class Stream52 extends Stream52Base {
+  test("elaboration of the stream index increment") {
+    val typed = instar.typing.elaborate(parse(stream52(incrDecl)("incr")))
+    assertEquals(instar.pretty.expr(typed),
+      "let incr[$s0] (r: Ref[Int @ $s0] @ $s0): Unit @ $s0 = r :=@$s0 !@$s0 r +@$s0 lift[$s0](1) in incr")
+  }
+
   test("Pair is the product of two values") {
     val src = stream52(pairDecl)("""
       match MkPair[Int, Int](1, 2) with
