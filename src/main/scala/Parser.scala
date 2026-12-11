@@ -466,14 +466,14 @@ private case class Parser(tokens: Vector[Token]):
     if !at(Kind.LParen) then Constructor(name, Nil)
     else
       advance()
-      val fields = ArrayBuffer.empty[Type]
+      val fieldTypes = ArrayBuffer.empty[Type]
       if !at(Kind.RParen) then
-        fields += parseTypeExpr()
+        fieldTypes += parseTypeExpr()
         while at(Kind.Comma) do
           advance()
-          fields += parseTypeExpr()
+          fieldTypes += parseTypeExpr()
       expect(Kind.RParen, "`)`")
-      Constructor(name, fields.toList)
+      Constructor(name, fieldTypes.toList)
 
   private def parseMatch(): Expr =
     expect(Kind.Match, "`match`")
@@ -649,7 +649,8 @@ private case class Parser(tokens: Vector[Token]):
 
   private def parseConstructorApp(): Expr =
     val name = advance().lexeme
-    if !at(Kind.LParen) then ECon(name, Nil)
+    val typeArgs = if at(Kind.LBracket) then parseBracketArgs() else Nil
+    if !at(Kind.LParen) then ECon(name, typeArgs, Nil)
     else
       advance()
       val args = ArrayBuffer.empty[Expr]
@@ -659,7 +660,7 @@ private case class Parser(tokens: Vector[Token]):
           advance()
           args += parseExpr()
       expect(Kind.RParen, "`)`")
-      ECon(name, args.toList)
+      ECon(name, typeArgs, args.toList)
 
   private def parseLift(): Expr =
     expect(Kind.Lift, "`lift`")
@@ -977,7 +978,14 @@ private case class Parser(tokens: Vector[Token]):
       case Kind.IntLit => parseStage()
       case Kind.Identifier if isLowerName(current.lexeme) => parseStage()
       case Kind.Identifier if isUpperName(current.lexeme) => parseTypeExpr()
-      case Kind.Forall | Kind.Exists | Kind.LParen => parseTypeExpr()
+      case Kind.LParen =>
+        var offset = 1
+        while peek(offset).kind == Kind.LParen do offset += 1
+        val next = peek(offset)
+        if next.kind == Kind.IntLit ||
+            (next.kind == Kind.Identifier && isLowerName(next.lexeme)) then parseStage()
+        else parseTypeExpr()
+      case Kind.Forall | Kind.Exists => parseTypeExpr()
       case _ =>
         fail(s"Expected a stage variable (lowercase) or a type (uppercase) but found `${current.lexeme}`")
 

@@ -980,9 +980,9 @@ class CoreEffTest extends Base {
 }
 
 class ADTSuite extends Base {
-  private val nil = ECon("Nil", Nil)
+  private val nil = ECon("Nil", List(TInt), Nil)
 
-  private def cons(x: Int, xs: Expr): Expr = ECon("Cons", List(ENum(x), xs))
+  private def cons(x: Int, xs: Expr): Expr = ECon("Cons", List(TInt), List(ENum(x), xs))
 
   test("construct, match and recurse on a list ADT") {
     val lengthFn = ELetRec(
@@ -1019,7 +1019,7 @@ class ADTSuite extends Base {
       List("A", "s"),
       List(Constructor("None", Nil), Constructor("Some", List(TAt(TVar("A"), SVar("s"))))),
       EMatch(
-        ECon("Some", List(ENum(42))),
+        ECon("Some", List(TInt, Sta), List(ENum(42))),
         List(MatchCase("None", Nil, ENum(0)), MatchCase("Some", List("x"), EVar("x"))),
       ),
     )

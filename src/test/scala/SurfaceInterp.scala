@@ -613,7 +613,7 @@ class ADT extends SurfaceBase {
         | Nil => 0
         | Cons(_, ys) => 1 + go(ys)
       in
-      length(Cons(1, Cons(2, Cons(3, Nil))))
+      length(Cons[Int](1, Cons[Int](2, Cons[Int](3, Nil[Int]))))
     """
     testEvalSurface(src, VNum(3))
   }
@@ -626,7 +626,7 @@ class ADT extends SurfaceBase {
         | Leaf => 0
         | Node(l, _, r) => 1 + go(l) + go(r)
       in
-      size(Node(Node(Leaf, 1, Leaf), 2, Leaf))
+      size(Node[Int](Node[Int](Leaf[Int], 1, Leaf[Int]), 2, Leaf[Int]))
     """
     testEvalSurface(src, VNum(2))
   }
@@ -639,7 +639,7 @@ class ADT extends SurfaceBase {
         | None => d
         | Some(x) => x
       in
-      getOrElse(Some(42))(0)
+      getOrElse(Some[Int](42))(0)
     """
     testEvalSurface(src, VNum(42))
   }
@@ -652,7 +652,7 @@ class ADT extends SurfaceBase {
         | Nil => 0
         | Cons(_, ys) => 1 + go(ys)
       in
-      length(Cons(1, Cons(2, Cons(3, Nil))))
+      length(Cons[Int, 1](1, Cons[Int, 1](2, Cons[Int, 1](3, Nil[Int, 1]))))
     """
     testEvalSurface(src, VNum(3))
   }
@@ -717,7 +717,7 @@ trait Stream52Base extends SurfaceBase {
   protected val ofArrDecl: String = """
   let of_arr[A, s](arr: Array[A] @ s): StStream[A, s] =
     let init[W](k: Pair[Ref[Int] @ s, Array[A] @ s] -> W @ s): W @ s =
-      k(MkPair(ref@s(lift[s](0)), arr)) in
+      k(MkPair[Ref[Int] @ s, Array[A] @ s](ref@s(lift[s](0)), arr)) in
 
     let step[W](state: Pair[Ref[Int] @ s, Array[A] @ s])
         (k: StreamShape[A @ s, Unit] -> W @ s): W @ s =
@@ -726,13 +726,16 @@ trait Stream52Base extends SurfaceBase {
         if@s (!@s i <@s len@s(a)) then
           let el = get@s(a, !@s i) in
           let _ = incr[s](i) in
-          k(Cons(el, ()))
+          k(Cons[A@s, Unit](el, ()))
         else
-          k(Nil) in
+          k(Nil[A@s, Unit]) in
 
-    MkStStream(pack [
+    MkStStream[A, s](pack [
       Pair[Ref[Int] @ s, Array[A] @ s],
-      MkPair(init, step)
+      MkPair[
+        forall[W]. (Pair[Ref[Int] @ s, Array[A] @ s] -> W@s) -> W@s,
+        forall[W]. Pair[Ref[Int] @ s, Array[A] @ s] -> (StreamShape[A@s, Unit] -> W@s) -> W@s
+      ](init, step)
     ]) in
   """
 
@@ -761,11 +764,14 @@ trait Stream52Base extends SurfaceBase {
         let step2[W](state: S)(k: StreamShape[B @ s, Unit] -> W @ s): W @ s =
           step[W](state)(fun(shape: StreamShape[A @ s, Unit]) =>
             match shape with
-            | Nil => k(Nil)
-            | Cons(a, u) => k(Cons(f(a), u))) in
-        MkStStream(pack [
+            | Nil => k(Nil[B@s, Unit])
+            | Cons(a, u) => k(Cons[B@s, Unit](f(a), u))) in
+        MkStStream[B, s](pack [
           S,
-          MkPair(init, step2)
+          MkPair[
+            forall[W]. (S -> W@s) -> W@s,
+            forall[W]. S -> (StreamShape[B@s, Unit] -> W@s) -> W@s
+          ](init, step2)
         ]) in
   """
 
@@ -829,7 +835,7 @@ trait Stream52Base extends SurfaceBase {
 class Stream52 extends Stream52Base {
   test("Pair is the product of two values") {
     val src = stream52(pairDecl)("""
-      match MkPair(1, 2) with
+      match MkPair[Int, Int](1, 2) with
       | MkPair(x, y) => x + y
     """)
     testEvalSurface(src, VNum(3))
@@ -837,7 +843,7 @@ class Stream52 extends Stream52Base {
 
   test("StreamShape is Nil | Cons of the element and the rest") {
     val src = stream52(streamShapeDecl)("""
-      match Cons(42, ()) with
+      match Cons[Int, Unit](42, ()) with
       | Nil => 0
       | Cons(x, _) => x
     """)
@@ -1073,7 +1079,7 @@ trait FFTBase extends SurfaceBase {
   protected val omegaDecl: String = """
   let omega[s] = fun(k: Int) => fun(n: Int) =>
     let angle = 0.0 - 2.0 * pi * toFloat(k) / toFloat(n) in
-    MkComplex(lift[s](cos(angle)), lift[s](sin(angle))) in
+    MkComplex[s](lift[s](cos(angle)), lift[s](sin(angle))) in
   """
 
   // LMS:
@@ -1083,7 +1089,7 @@ trait FFTBase extends SurfaceBase {
   protected val splitEvenOddDecl: String = """
   let splitEvenOdd[s](xs: Array[Complex[s]])
       : Pair[Array[Complex[s]], Array[Complex[s]]] =
-    MkPair(tabulate[Complex[s]](len(xs) / 2)(fun(i: Int) => get(xs, 2 * i)),
+    MkPair[Array[Complex[s]], Array[Complex[s]]](tabulate[Complex[s]](len(xs) / 2)(fun(i: Int) => get(xs, 2 * i)),
          tabulate[Complex[s]](len(xs) / 2)(fun(i: Int) => get(xs, 2 * i + 1))) in
   """
 
@@ -1118,8 +1124,8 @@ trait FFTBase extends SurfaceBase {
             | MkComplex(or, oi) =>
               let zr = wRe *@s or -@s wIm *@s oi in
               let zi = wRe *@s oi +@s wIm *@s or in
-              let _ = set(out, k, MkComplex(er +@s zr, ei +@s zi)) in
-              let _ = set(out, k + n / 2, MkComplex(er -@s zr, ei -@s zi)) in
+              let _ = set(out, k, MkComplex[s](er +@s zr, ei +@s zi)) in
+              let _ = set(out, k + n / 2, MkComplex[s](er -@s zr, ei -@s zi)) in
               go(k + 1)
       else () in
     let _ = loop(0) in
@@ -1148,7 +1154,7 @@ trait FFTBase extends SurfaceBase {
   protected val deinterleaveDecl: String = """
   let deinterleave[s](x: Array[Float] @ s)(n: Int): Array[Complex[s]] =
     tabulate[Complex[s]](n)(fun(i: Int) =>
-      MkComplex(get@s(x, lift[s](2 * i)), get@s(x, lift[s](2 * i + 1)))) in
+      MkComplex[s](get@s(x, lift[s](2 * i)), get@s(x, lift[s](2 * i + 1)))) in
   """
 
   // LMS:
@@ -1391,7 +1397,7 @@ trait FutamuraBase extends SurfaceBase {
           if@s (cond ==@s lift[s](0)) then go(y)(env)(table) else go(n)(env)(table)
         | Let(rhs, rest) =>
           let value = go(rhs)(env)(table) in
-          go(rest)(Cons(value, env))(table)
+          go(rest)(Cons[Int@s](value, env))(table)
         | Call(fid, arg) =>
           let callee = lookup[(Int -> Int) @ s](fid)(table) in
           let value = go(arg)(env)(table) in
@@ -1421,9 +1427,9 @@ trait FutamuraBase extends SurfaceBase {
             | Cons(body, rest) =>
               let f =
                 fix@s self. lift[s](fun(x: Int @ s): Int @ s =>
-                  eval[s](body)(Cons(x, Nil))(Cons(self, previous))) in
-              go(rest)(Cons(f, previous))
-      in loop(defs)(Nil) in
+                  eval[s](body)(Cons[Int@s](x, Nil[Int@s]))(Cons[(Int@s -> Int@s)@s](self, previous))) in
+              go(rest)(Cons[(Int@s -> Int@s)@s](f, previous))
+      in loop(defs)(Nil[(Int@s -> Int@s)@s]) in
   """
 
   // LMS:
@@ -1442,14 +1448,14 @@ trait FutamuraBase extends SurfaceBase {
   // LMS: `f0(n) = ifz n then 1 else n * f0(n - 1)`.
   protected val factorialDecl: String = """
   let factorial : Program =
-    MkProgram(Cons(IfZ(Var(0), Lit(1), Mul(Var(0), Call(0, Sub(Var(0), Lit(1))))), Nil), 0) in
+    MkProgram(Cons[Expr](IfZ(Var(0), Lit(1), Mul(Var(0), Call(0, Sub(Var(0), Lit(1))))), Nil[Expr]), 0) in
   """
 
   // LMS: `f0(n) = ifz n then 0 else ifz (n - 1) then 1 else f0(n-1) + f0(n-2)`.
   protected val fibonacciDecl: String = """
   let fibonacci : Program =
-    MkProgram(Cons(IfZ(Var(0), Lit(0), IfZ(Sub(Var(0), Lit(1)), Lit(1),
-      Add(Call(0, Sub(Var(0), Lit(1))), Call(0, Sub(Var(0), Lit(2)))))), Nil), 0) in
+    MkProgram(Cons[Expr](IfZ(Var(0), Lit(0), IfZ(Sub(Var(0), Lit(1)), Lit(1),
+      Add(Call(0, Sub(Var(0), Lit(1))), Call(0, Sub(Var(0), Lit(2)))))), Nil[Expr]), 0) in
   """
 
   protected def futamuraSource(decls: String*)(body: String): String =

@@ -120,10 +120,10 @@ enum Expr:
   case EUnpack(typeVar: String, x: String, packed: Expr, body: Expr)
   // ADTs, first stage only
   case ETypeDecl(name: String, params: List[String], ctors: List[Constructor], body: Expr)
-  case ECon(name: String, args: List[Expr])
+  case ECon(name: String, typeArgs: List[Stage | Type], args: List[Expr])
   case EMatch(scrutinee: Expr, cases: List[MatchCase])
 
-case class Constructor(name: String, fields: List[Type])
+case class Constructor(name: String, fieldTypes: List[Type])
 case class MatchCase(con: String, binders: List[String], body: Expr)
 
 val Sta = Stage.SNum(1)
@@ -150,7 +150,7 @@ extension (e: Expr)
       case ELetRec(_, rhs, body, _) => rhs.isPure && body.isPure
       case ECond(e1, e2, e3, _) => e1.isPure && e2.isPure && e3.isPure
       case EAscribe(e, _) => e.isPure
-      case ECon(_, args) => args.forall(_.isPure)
+      case ECon(_, _, args) => args.forall(_.isPure)
       case EMatch(scrutinee, cases) => scrutinee.isPure && cases.forall(_.body.isPure)
       case ETypeDecl(_, _, _, body) => body.isPure
       case _ => false
@@ -185,7 +185,7 @@ extension (e: Expr)
       case EArrLen(a, _) => a.freeVar
       case EAscribe(e, _) => e.freeVar
       case EIsApp(e) => e.freeVar
-      case ECon(_, args) => args.foldLeft(Set[String]())((acc, a) => acc ++ a.freeVar)
+      case ECon(_, _, args) => args.foldLeft(Set[String]())((acc, a) => acc ++ a.freeVar)
       case EMatch(scrutinee, cases) =>
         cases.foldLeft(scrutinee.freeVar)((acc, c) => acc ++ (c.body.freeVar -- c.binders))
       case ETypeDecl(_, _, _, body) => body.freeVar
@@ -228,8 +228,8 @@ extension (e: Expr)
       case EArrSet(a, i, v, s) => EArrSet(a.subst(from, to), i.subst(from, to), v.subst(from, to), s)
       case EArrLen(a, s) => EArrLen(a.subst(from, to), s)
       case EAscribe(e, asTy) => EAscribe(e.subst(from, to), asTy)
-      case ECon(name, args) =>
-        ECon(name, args.map(_.subst(from, to)))
+      case ECon(name, typeArgs, args) =>
+        ECon(name, typeArgs, args.map(_.subst(from, to)))
       case EMatch(scrutinee, cases) =>
         EMatch(
           scrutinee.subst(from, to),

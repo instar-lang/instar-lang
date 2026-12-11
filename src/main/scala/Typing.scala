@@ -21,6 +21,7 @@ case class Ctx(
   env: Map[String, Type] = Map(),
   stEnv: Map[String, Set[StageConstraint]] = Map(),
   tyEnv: List[String] = Nil,
+  tyDefs: List[(name: String, params: List[String], ctors: List[Constructor])] = Nil,
 ):
   def +(xt: (String, Type)): Ctx = copy(env = env + xt)
   def +(s: String, cs: List[StageConstraint]): Ctx =
@@ -29,6 +30,11 @@ case class Ctx(
     cs.foreach { c => WF(extended, c.lower); WF(extended, c.upper) }
     extended
   def +(typeVar: String): Ctx = copy(tyEnv = typeVar :: tyEnv)
+  def +(name: String, params: List[String], ctors: List[Constructor]): Ctx =
+    assert(!tyDefs.exists(_.name == name), s"data type `$name` is already bound")
+    assert(params.distinct.size == params.size, s"duplicate parameters in data type `$name`")
+    assert(ctors.map(_.name).distinct.size == ctors.size, s"duplicate constructors in data type `$name`")
+    copy(tyDefs = (name = name, params = params, ctors = ctors) :: tyDefs)
   def constraints: List[StageConstraint] = stEnv.valuesIterator.flatten.toSet.toList
   def containsVar(x: String): Boolean = env.contains(x)
   def containsStVar(s: String): Boolean = stEnv.contains(s)
@@ -84,6 +90,15 @@ object WF:
         assert(ctx.constraints.implyStEq(st, Sta), "type abstractions must be at stage 1")
         WF(ctx + typeVar, body)
         WF(ctx, effect, true)
+      case TCon(name, args) =>
+        assert(ctx.constraints.implyStEq(st, Sta), "ADTs are available only at stage 1")
+        val params = ctx.tyDefs.find(_.name == name).getOrElse(fail(s"unknown data type `$name`")).params
+        assert(params.size == args.size, s"data type `$name` expects ${params.size} arguments")
+        params.zip(args).foreach {
+          case (param, arg: Stage) if param.head.isLower => WF(ctx, arg)
+          case (param, arg: Type) if param.head.isUpper => WF(ctx, arg)
+          case (param, _) => fail(s"wrong kind of argument for `$param` in `$name`")
+        }
       case TAt(_, _) => fail("unexpected outer type annotation")
 
 def elaborate(expr: Expr): Expr = new TypeChecker(Mode.Elab).inferProgram(expr)
@@ -431,8 +446,71 @@ class TypeChecker(mode: Mode):
             WF(ctx, result)
             ETApp(typed, arg).withType(result, typed.effect | effect)
           case other => fail(s"expected a type-polymorphic type, found $other")
-      case ETypeDecl(_, _, _, _) | ECon(_, _) | EMatch(_, _) =>
-        fail("ADTs are not implemented in the type checker yet")
+      case ETypeDecl(name, params, ctors, body) =>
+        val inner = ctx + (name, params, ctors)
+        val (scope, fieldTypes) = params.foldLeft((inner, ctors.flatMap(_.fieldTypes))) {
+          case ((scope, fieldTypes), param) if param.head.isUpper =>
+            val name = if scope.tyEnv.contains(param) then Counter.fresh else param
+            val renamed = if name == param then fieldTypes else fieldTypes.map(Subst.ty(_, param, TVar(name)))
+            (scope + name, renamed)
+          case ((scope, fieldTypes), param) =>
+            val name = if scope.containsStVar(param) then Counter.fresh else param
+            val renamed = if name == param then fieldTypes else fieldTypes.map(Subst.ty(_, param, SVar(name)))
+            (scope + (name, Nil), renamed)
+        }
+        fieldTypes.foreach(WF(scope, _))
+        val typed = infer(inner, body)
+        WF(ctx, typed.ty.get)
+        ETypeDecl(name, params, ctors, typed).withType(typed.ty.get, typed.effect)
+      case ECon(name, typeArgs, args) =>
+        val (owner, params, fieldTypes) = ctx.tyDefs.iterator.flatMap { d =>
+          d.ctors.find(_.name == name).map(c => (d.name, d.params, c.fieldTypes))
+        }.nextOption().getOrElse(fail(s"unknown constructor `$name`"))
+        val resultTy = TCon(owner, typeArgs)
+        WF(ctx, resultTy)
+        assert(args.size == fieldTypes.size, s"constructor `$name` expects ${fieldTypes.size} arguments")
+        val expectedArgTypes = params.zip(typeArgs).foldLeft(fieldTypes) {
+          case (types, (param, st: Stage)) => types.map(Subst.ty(_, param, st))
+          case (types, (param, ty: Type)) => types.map(Subst.ty(_, param, ty))
+        }
+        val checkedArgs = args.zip(expectedArgTypes).map { (arg, expected) =>
+          WF(ctx, expected)
+          check(ctx, arg, expected)
+        }
+        val argsEffect = checkedArgs.foldLeft(Pure)((effect, arg) => effect | arg.effect)
+        ECon(name, typeArgs, checkedArgs).withType(resultTy, argsEffect)
+      case EMatch(scrutinee, cases) =>
+        val typed = infer(ctx, scrutinee)
+        assert(ctx.constraints.implyStEq(typed.ty.get.stage, Sta), "matching requires a stage-1 data value")
+        val (owner, args) = typed.ty.get.base match
+          case TCon(name, types) => (name, types)
+          case other => fail(s"matching requires a data type, found $other")
+        assert(cases.nonEmpty, "matching requires at least one case")
+        assert(cases.map(_.con).distinct.size == cases.size, "duplicate match cases")
+        val scoped = cases.map { branch =>
+          val (data, params, fieldTypes) = ctx.tyDefs.iterator.flatMap { d =>
+            d.ctors.find(_.name == branch.con).map(c => (d.name, d.params, c.fieldTypes))
+          }.nextOption().getOrElse(fail(s"unknown constructor `${branch.con}`"))
+          assert(data == owner, s"constructor `${branch.con}` does not belong to `$owner`")
+          assert(branch.binders.size == fieldTypes.size, s"wrong number of binders for `${branch.con}`")
+          assert(branch.binders.distinct.size == branch.binders.size, s"duplicate binders in `${branch.con}`")
+          val types = fieldTypes.map { fieldType =>
+            params.zip(args).foldLeft(fieldType) {
+              case (t, (param, arg: Stage)) => Subst.ty(t, param, arg)
+              case (t, (param, arg: Type)) => Subst.ty(t, param, arg)
+            }
+          }
+          types.foreach(WF(ctx, _))
+          val scope = branch.binders.zip(types).foldLeft(ctx)(_ + _)
+          (branch, scope)
+        }
+        val (first, scope) = scoped.head
+        val body = infer(scope, first.body)
+        val branches = first.copy(body = body) :: scoped.tail.map { (branch, scope) =>
+          branch.copy(body = check(scope, branch.body, body.ty.get))
+        }
+        EMatch(typed, branches).withType(body.ty.get,
+          branches.foldLeft(typed.effect)((effect, branch) => effect | branch.body.effect))
 
   def check(ctx: Ctx, expr: Expr, expected: Type): Expr =
     val typed = infer(ctx, expr)
@@ -537,6 +615,17 @@ object Subst:
       case EArrSet(a, i, v, st) => EArrSet(expr(a), expr(i), expr(v), st.map(stage))
       case EArrLen(a, st) => EArrLen(expr(a), st.map(stage))
       case EAscribe(t, tpe) => EAscribe(expr(t), ty(tpe))
+      case ETypeDecl(name, params, ctors, body) =>
+        val constructors = if params.contains(from) then ctors
+          else ctors.map(c => Constructor(c.name, c.fieldTypes.map(ty)))
+        ETypeDecl(name, params, constructors, expr(body))
+      case ECon(name, typeArgs, args) =>
+        ECon(name, typeArgs.map {
+          case s: Stage => stage(s)
+          case t: Type => ty(t)
+        }, args.map(expr))
+      case EMatch(scrutinee, cases) =>
+        EMatch(expr(scrutinee), cases.map(c => c.copy(body = expr(c.body))))
       case EPack(witness, payload) => EPack(ty(witness), expr(payload))
       case EUnpack(typeVar, x, packed, body) if to.isInstanceOf[Type] && typeVar == from =>
         EUnpack(typeVar, x, expr(packed), body)

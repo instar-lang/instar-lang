@@ -558,7 +558,7 @@ def eval(e: Expr, ρ: Env, ς: StEnv, σ: Store, k: Cont, γ: MCont)(using c: Ca
       }, γ)
     // ADTs, first stage only
     case ETypeDecl(_, _, _, body) => eval(body, ρ, ς, σ, k, γ)
-    case ECon(tag, args) =>
+    case ECon(tag, _, args) =>
       def loop(pending: List[Expr], vs: List[Value], σ1: Store, γ1: MCont): (Value, Store) =
         pending match
           case arg :: rest =>

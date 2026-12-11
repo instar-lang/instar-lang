@@ -250,7 +250,7 @@ object CBackend:
         case ELam(_, _, _, _) | ELetRec(_, _, _, _) | ECond(_, _, _, _) | ELet(_, _, _) =>
           throw CompileException(s"Expected a simple ANF expression, found $expr")
 
-        case ETypeDecl(_, _, _, _) | ECon(_, _) | EMatch(_, _) =>
+        case ETypeDecl(_, _, _, _) | ECon(_, _, _) | EMatch(_, _) =>
           throw CompileException("ADTs are not supported in the C backend")
 
         case EArrAlloc(_, _, _) | EArrGet(_, _, _) | EArrSet(_, _, _, _) | EArrLen(_, _) =>

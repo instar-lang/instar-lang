@@ -601,7 +601,7 @@ class ParserTest extends FunSuite:
   test("parses ADTs with constructor applications and match") {
     val parsed = parse(
       """type List[A] = Nil | Cons(A, List[A]) in
-        match Cons(1, Nil) with
+        match Cons[Int](1, Nil[Int]) with
         | Nil => 0
         | Cons(x, xs) => x"""
     )
@@ -615,7 +615,7 @@ class ParserTest extends FunSuite:
           Constructor("Cons", List(TVar("A"), TCon("List", List(TVar("A"))))),
         ),
         EMatch(
-          ECon("Cons", List(ENum(1), ECon("Nil", Nil))),
+          ECon("Cons", List(TInt), List(ENum(1), ECon("Nil", List(TInt), Nil))),
           List(MatchCase("Nil", Nil, ENum(0)), MatchCase("Cons", List("x", "xs"), EVar("x"))),
         ),
       ),
@@ -624,19 +624,19 @@ class ParserTest extends FunSuite:
 
   test("preserves the written order of ADT type and stage parameters") {
     assertEquals(
-      parse("type T[A, s] = C in C"),
-      ETypeDecl("T", List("A", "s"), List(Constructor("C", Nil)), ECon("C", Nil)),
+      parse("type T[A, s] = C in C[Int, 2]"),
+      ETypeDecl("T", List("A", "s"), List(Constructor("C", Nil)), ECon("C", List(TInt, Dyn), Nil)),
     )
     assertEquals(
-      parse("type T[s, A] = C in C"),
-      ETypeDecl("T", List("s", "A"), List(Constructor("C", Nil)), ECon("C", Nil)),
+      parse("type T[s, A] = C in C[2, Int]"),
+      ETypeDecl("T", List("s", "A"), List(Constructor("C", Nil)), ECon("C", List(Dyn, TInt), Nil)),
     )
   }
 
   test("parses ADTs with both type and stage parameters") {
     val parsed = parse(
       """type List[A, s] = Nil | Cons(A@s, List[A, s]) in
-        match Cons(1, Nil) with
+        match Cons[Int, 1](1, Nil[Int, 1]) with
         | Nil => 0
         | Cons(x, xs) => x"""
     )
@@ -650,9 +650,23 @@ class ParserTest extends FunSuite:
           Constructor("Cons", List(TAt(TVar("A"), SVar("s")), TCon("List", List(TVar("A"), SVar("s"))))),
         ),
         EMatch(
-          ECon("Cons", List(ENum(1), ECon("Nil", Nil))),
+          ECon("Cons", List(TInt, Sta), List(ENum(1), ECon("Nil", List(TInt, Sta), Nil))),
           List(MatchCase("Nil", Nil, ENum(0)), MatchCase("Cons", List("x", "xs"), EVar("x"))),
         ),
       ),
     )
+  }
+
+  test("parenthesized atomic stages coexist with type arguments") {
+    assertEquals(parse("f[(s), Int]"), ETApp(ESApp(EVar("f"), SVar("s")), TInt))
+    assertEquals(parse("f[((s)), (Int -> Int)]"),
+      ETApp(ESApp(EVar("f"), SVar("s")), TFun(TInt, TInt)))
+  }
+
+  test("latent effect joins stop before the next match case") {
+    assertEquals(parse("match MkSome(1) with | MkSome(x) => (x: Int ->[s | 1] Int) | MkNone => 0"),
+      EMatch(ECon("MkSome", Nil, List(ENum(1))), List(
+        MatchCase("MkSome", List("x"), EAscribe(EVar("x"), TFun(TInt, TInt, SVar("s") | Sta))),
+        MatchCase("MkNone", Nil, ENum(0)),
+      )))
   }

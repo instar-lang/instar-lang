@@ -20,6 +20,8 @@ def expr(expr: Expr): String =
 def value(value: Value): String =
   value match
     case VCode(t) => renderPretty(t, 0)
+    case VCon(tag, fields) =>
+      if fields.isEmpty then tag else fields.map(instar.pretty.value).mkString(s"$tag(", ", ", ")")
     case VUnit => "()"
     case VNum(i) => i.toString
     case VFloat(d) => d.toString
@@ -222,6 +224,25 @@ private def renderExpr(expr: Expr, parentPrec: Int): String =
     case EAscribe(e, asTy) =>
       maybeParens(s"${renderExpr(e, 0)} : ${renderType(asTy, 0)}", true)
 
+    case ETypeDecl(name, params, ctors, body) =>
+      val binders = if params.isEmpty then "" else params.mkString("[", ", ", "]")
+      val constructors = ctors.map { c =>
+        c.name + (if c.fieldTypes.isEmpty then "" else c.fieldTypes.map(renderType(_, 0)).mkString("(", ", ", ")"))
+      }.mkString(" | ")
+      maybeParens(s"type $name$binders = $constructors in ${renderExpr(body, 0)}", parentPrec > 0)
+    case ECon(name, typeArgs, args) =>
+      val inst = if typeArgs.isEmpty then "" else typeArgs.map {
+        case st: Stage => renderStage(st)
+        case ty: Type => renderType(ty, 0)
+      }.mkString("[", ", ", "]")
+      name + inst + (if args.isEmpty then "" else args.map(renderExpr(_, 0)).mkString("(", ", ", ")"))
+    case EMatch(scrutinee, cases) =>
+      val branches = cases.map { c =>
+        val binders = if c.binders.isEmpty then "" else c.binders.mkString("(", ", ", ")")
+        s"| ${c.con}$binders => ${renderExpr(c.body, 0)}"
+      }.mkString(" ")
+      maybeParens(s"match ${renderExpr(scrutinee, 0)} with $branches", parentPrec > 0)
+
     case EIsApp(e) =>
       s"isApp(${renderExpr(e, 0)})"
 
@@ -417,4 +438,3 @@ private def collectTypeLambdas(expr: Expr): (Expr, List[String]) =
       case _ =>
         keepGoing = false
   (current, tyVars.toList)
-

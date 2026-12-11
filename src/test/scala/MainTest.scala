@@ -28,6 +28,13 @@ class MainTest extends FunSuite:
     assert(out.contains("42"))
   }
 
+  test("main evaluates an explicitly instantiated constructor") {
+    val out = captureStdout {
+      main(Array("--program", "type Box[A] = MkBox(A) in match MkBox[Int](3) with | MkBox(x) => x"))
+    }
+    assert(out.linesIterator.toList.lastOption.contains("3"))
+  }
+
   test("main elaborates mixed-stage inline programs") {
     val out = captureStdout {
       main(Array("--program", "run(lift[2](1) + 2)"))
