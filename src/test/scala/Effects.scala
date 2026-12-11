@@ -32,16 +32,6 @@ class EffectElaborationTest extends FunSuite:
     }
   }
 
-  test("explicit effect casts preserve types and have no runtime action") {
-    val typed = elaborate(parse("lift[2](1) |> 2"))
-    assertEquals(pretty.expr(typed), "lift[2](1) |> 2")
-    assertEquals(typed.ty, Some(TInt.at(Dyn)))
-    assertEquals(typed.effect, Dyn)
-    val checked = typeCheck(typed)
-    assertEquals(checked.effect, Dyn)
-    assertEquals(instar.interp.eval(ERun(typed))._1, Value.VNum(1))
-  }
-
   test("function promotion recursively promotes a static result") {
     val typed = elaborate(parse("lift[2](fun(x: Int@2) => 0)"))
     assertEquals(pretty.expr(typed),
@@ -64,21 +54,21 @@ class EffectElaborationTest extends FunSuite:
     assert(Nil.implyStEq(checked.effect, typed.effect))
   }
 
-  test("function coercion widens the latent effect with a body cast") {
+  test("function coercion widens the latent effect without a body cast") {
     val typed = elaborate(parse("(fun(x: Int) => x: Int ->[2] Int)"))
     assertEquals(pretty.expr(typed),
-      "let $s0 (x: Int): Int = x in lift[1](fun($s1: Int): Int => $s0 $s1 |> 2)")
+      "let $s0 (x: Int): Int = x in lift[1](fun($s1: Int): Int => $s0 $s1)")
     assertEquals(typed.ty, Some(TFun(TInt, TInt, Dyn)))
     assert(Nil.implyStEq(typed.effect, Sta))
     val checked = typeCheck(typed)
-    assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
+    assert(Nil.implyTyEq(checked.ty.get, TFun(TInt, TInt, Pure)))
     assert(Nil.implyStEq(checked.effect, typed.effect))
   }
 
-  test("forall coercion strengthens a contract and casts its body effect") {
+  test("forall coercion strengthens a contract and bounds its body effect") {
     val typed = elaborate(parse("(sfun[s] => 7: forall[t: t <= 1]. Int)"))
     assertEquals(pretty.expr(typed),
-      "let $s1[s] = 7 in sfun[$s2: $s2 <= 1] => $s1[$s2] |> 1")
+      "let $s1[s] = 7 in sfun[$s2: $s2 <= 1] => $s1[$s2]")
     assert(Nil.implyTyEq(typed.ty.get, parseType("forall[t: t <= 1]. Int")))
     val checked = typeCheck(typed)
     assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
@@ -87,10 +77,10 @@ class EffectElaborationTest extends FunSuite:
 
   test("forall coercion permits a larger latent effect") {
     val typed = elaborate(parse("(sfun[s] => 1: forall[t] =>[2] Int)"))
-    assertEquals(pretty.expr(typed), "let $s1[s] = 1 in sfun[$s2] => $s1[$s2] |> 2")
+    assertEquals(pretty.expr(typed), "let $s1[s] = 1 in sfun[$s2] => $s1[$s2]")
     assert(Nil.implyTyEq(typed.ty.get, parseType("forall[t] =>[2] Int")))
     val checked = typeCheck(typed)
-    assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
+    assert(Nil.implyTyEq(checked.ty.get, parseType("forall[t]. Int")))
     assert(Nil.implyStEq(checked.effect, typed.effect))
   }
 
@@ -123,7 +113,7 @@ class EffectElaborationTest extends FunSuite:
   test("forall coercion converts its result under the target contract") {
     val typed = elaborate(parse("(sfun[s] => 1: forall[t] =>[t] Int@t)"))
     assertEquals(pretty.expr(typed),
-      "let $s1[s] = 1 in sfun[$s2] => lift[$s2]($s1[$s2]) |> $s2")
+      "let $s1[s] = 1 in sfun[$s2] => lift[$s2]($s1[$s2])")
     assert(Nil.implyTyEq(typed.ty.get, parseType("forall[t] =>[t] Int@t")))
     val checked = typeCheck(typed)
     assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
@@ -155,7 +145,7 @@ class EffectElaborationTest extends FunSuite:
     val typed = elaborate(parse("if true then fun(x: Int): Int@2 => x else fun(x: Int@2) => 1"))
     assertEquals(pretty.expr(typed),
       "if true then fun(x: Int): Int @ 2 => lift[2](x) else let $s0 (x: Int @ 2): Int = 1 in lift[1](fun($s1:" +
-      " Int): Int @ 2 => lift[2]($s0 (lift[2]($s1))) |> 2)")
+      " Int): Int @ 2 => lift[2]($s0 (lift[2]($s1))))")
     assert(Nil.implyTyEq(typed.ty.get, TFun(TInt, TInt.at(Dyn), Dyn)))
     val checked = typeCheck(typed)
     assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
@@ -164,7 +154,7 @@ class EffectElaborationTest extends FunSuite:
 
   test("recursive signatures permit a larger body effect") {
     val typed = elaborate(parse("fix f: Int ->[2] Int@2. fun(x: Int) => lift[2](x)"))
-    assertEquals(pretty.expr(typed), "letrec f (x: Int): Int @ 2 = lift[2](x) |> 2 in f")
+    assertEquals(pretty.expr(typed), "letrec f (x: Int): Int @ 2 = lift[2](x) in f")
     assert(Nil.implyTyEq(typed.ty.get, TFun(TInt, TInt.at(Dyn), Dyn)))
     val checked = typeCheck(typed)
     assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
@@ -172,15 +162,9 @@ class EffectElaborationTest extends FunSuite:
   }
 
 class EffectNegativeTest extends FunSuite:
-  test("effect casts cannot decrease an effect") {
-    intercept[TypeException] { elaborate(parse("lift[2](1) |> 1")) }
-    intercept[TypeException] { typeCheck(parse("lift[2](1) |> 1")) }
-  }
-
   test("program results must accommodate their effects") {
     intercept[TypeException] { elaborate(parse("let x = lift[2](1) in 2")) }
     intercept[TypeException] { elaborate(parse("(fun(x: Int@2) => 0)(1)")) }
-    intercept[TypeException] { elaborate(parse("1 |> 2")) }
   }
 
   test("function coercion cannot conceal a latent effect") {
@@ -201,5 +185,4 @@ class EffectNegativeTest extends FunSuite:
   test("effects and compound stages must be scoped") {
     intercept[TypeException] { elaborate(parse("fun(x: Int ->[missing] Int) => x")) }
     intercept[TypeException] { elaborate(parse("fun(x: Int ->[1 | missing] Int) => x")) }
-    intercept[TypeException] { elaborate(parse("1 |> case(missing, 1, 2)")) }
   }

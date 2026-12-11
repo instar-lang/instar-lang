@@ -23,7 +23,6 @@ object Lexer:
     case Equal
     case Arrow
     case Join
-    case Pipe
     case FatArrow
     case Plus
     case Minus
@@ -199,12 +198,7 @@ object Lexer:
             add(Kind.Assign, ":=", startLine, startCol)
           else
             add(Kind.Colon, ":", startLine, startCol)
-        case '|' =>
-          advance()
-          if !atEnd() && current() == '>' then
-            advance()
-            add(Kind.Pipe, "|>", startLine, startCol)
-          else add(Kind.Join, "|", startLine, startCol)
+        case '|' => advance(); add(Kind.Join, "|", startLine, startCol)
         case '@' => advance(); add(Kind.At, "@", startLine, startCol)
         case ',' => advance(); add(Kind.Comma, ",", startLine, startCol)
         case '.' => advance(); add(Kind.Dot, ".", startLine, startCol)
@@ -318,12 +312,7 @@ private case class Parser(tokens: Vector[Token]):
       case Kind.Match => parseMatch()
       case Kind.Pack => parsePack()
       case Kind.Unpack => parseUnpack()
-      case _ =>
-        var expr = parseAssignment()
-        while at(Kind.Pipe) do
-          advance()
-          expr = EEffCast(expr, parseStage(allowJoin = true))
-        expr
+      case _ => parseAssignment()
 
   private def parseAssignment(): Expr =
     val lhs = parseComparison()

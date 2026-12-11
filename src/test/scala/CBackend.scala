@@ -47,8 +47,8 @@ class CBackendTest extends FunSuite:
     if Files.exists(path) then
       Files.walk(path).iterator().asScala.toList.reverse.foreach(Files.deleteIfExists)
 
-  test("effect casts are erased during C generation") {
-    val code = VCode(EEffCast(EBinOp1("+", ENum(40), ENum(2)), Dyn))
+  test("type ascriptions are erased during C generation") {
+    val code = VCode(EAscribe(EBinOp1("+", ENum(40), ENum(2)), Type.TInt))
     assertEquals(runCompiledC(CBackend.compile(code)), "42")
   }
 

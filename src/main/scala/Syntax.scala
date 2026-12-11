@@ -107,7 +107,6 @@ enum Expr:
   case EArrSet(a: Expr, i: Expr, v: Expr, st: Option[Stage])
   case EArrLen(a: Expr, st: Option[Stage])
   case EAscribe(e: Expr, asTy: Type)
-  case EEffCast(e: Expr, to: Stage)
   // Experimental:
   case ELoc(l: Loc)
   // Extend the language to allow programmers to inspect code values
@@ -154,7 +153,6 @@ extension (e: Expr)
       case ECon(_, args) => args.forall(_.isPure)
       case EMatch(scrutinee, cases) => scrutinee.isPure && cases.forall(_.body.isPure)
       case ETypeDecl(_, _, _, body) => body.isPure
-      case EEffCast(e, _) => e.isPure
       case _ => false
 
   def freeVar: Set[String] =
@@ -186,7 +184,6 @@ extension (e: Expr)
       case EArrSet(a, i, v, _) => a.freeVar ++ i.freeVar ++ v.freeVar
       case EArrLen(a, _) => a.freeVar
       case EAscribe(e, _) => e.freeVar
-      case EEffCast(e, _) => e.freeVar
       case EIsApp(e) => e.freeVar
       case ECon(_, args) => args.foldLeft(Set[String]())((acc, a) => acc ++ a.freeVar)
       case EMatch(scrutinee, cases) =>
@@ -243,7 +240,6 @@ extension (e: Expr)
         )
       case ETypeDecl(name, params, ctors, body) =>
         ETypeDecl(name, params, ctors, body.subst(from, to))
-      case EEffCast(e, eff) => EEffCast(e.subst(from, to), eff)
 
 given Conversion[Stage, Option[Stage]] = Some(_)
 

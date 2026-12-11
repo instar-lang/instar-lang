@@ -180,12 +180,6 @@ class TypeChecker(mode: Mode):
         val typed = infer(Ctx(), e)
         assert(Nil.implyStEq(typed.ty.get.stage, Dyn), s"`run` expects stage 2, found ${typed.ty.get}")
         ERun(typed).withType(typed.ty.get.erase)
-      case EEffCast(e, to) =>
-        WF(ctx, to, true)
-        val typed = infer(ctx, e)
-        ctx.constraints.assertStLeq(typed.effect, to)
-        EEffCast(typed, to).withType(typed.ty.get, to)
-
       case EArrAlloc(_, _, _) | EArrGet(_, _, _) | EArrSet(_, _, _, _) | EArrLen(_, _) =>
         fail("arrays are not implemented in the type checker yet")
       case ETLam(_, _) | ETApp(_, _) =>
@@ -219,7 +213,7 @@ class TypeChecker(mode: Mode):
                       coerce(bodyCtx, check(bodyCtx, body, annotation), ret)
                     case None => check(bodyCtx, body, ret)
                   ctx.constraints.assertStLeq(typed.effect, effect)
-                  val cast = EEffCast(typed, effect).withType(ret, effect)
+                  val cast = typed
                   ELam(x, Some(arg), cast, Some(ret)).withType(ty)
                 case (_, TFun(arg, ret, effect)) =>
                   val typed = check(recursive, rhs, ty)
@@ -227,7 +221,7 @@ class TypeChecker(mode: Mode):
                   val call = EApp(typed, EVar(x).withType(arg), Some(st)).withType(ret, typed.effect | effect | st)
                   ctx.constraints.assertStLeq(scase(st, call.effect, Sta), effect)
                   val castEffect = call.effect | effect
-                  val body = EEffCast(call, castEffect).withType(ret, castEffect)
+                  val body = call
                   val lam = ELam(x, Some(arg), body, Some(ret)).withType(TFun(arg, ret, body.effect))
                   val lifted = if ctx.constraints.implyStEq(st, Sta) then lam
                     else ELift(lam, st).withType(ty, st)
@@ -240,7 +234,7 @@ class TypeChecker(mode: Mode):
                   val targetEffect = Stage.substitute(effect, s, stage)
                   val call = ESApp(typed, stage).withType(Subst.ty(inner, s, stage), typed.effect | targetEffect)
                   innerCtx.constraints.assertStLeq(call.effect, targetEffect)
-                  val body = EEffCast(call, targetEffect).withType(call.ty.get, targetEffect)
+                  val body = call
                   ESLam(fresh, body, Subst.constraints(constraints, s, stage)).withType(ty)
                 case _ => fail(s"letrec requires a function or stage-polymorphic type, found $ty")
               val body = infer(recursive, e.body)
@@ -436,7 +430,7 @@ class TypeChecker(mode: Mode):
         val bodyEffect = body.effect
         ctx.constraints.assertStLeq(scase(expected.stage, bodyEffect, Sta), toEffect)
         val castEffect = bodyEffect | toEffect
-        val cast = EEffCast(body, castEffect).withType(toRet, castEffect)
+        val cast = body
         val lam = ELam(x, Some(toArg), cast, Some(toRet)).withType(TFun(toArg, toRet, castEffect))
         val lifted = ELift(lam, expected.stage).withType(expected, expected.stage)
         ELet(f, expr, lifted).withType(expected, expr.effect | expected.stage)
@@ -452,7 +446,7 @@ class TypeChecker(mode: Mode):
         val call = ESApp(EVar(f).withType(from), stage).withType(Subst.ty(body, s, stage), sourceEffect)
         val converted = coerce(inner, call, Subst.ty(target, t, stage))
         inner.constraints.assertStLeq(converted.effect, expectedEffect)
-        val cast = EEffCast(converted, expectedEffect).withType(converted.ty.get, expectedEffect)
+        val cast = converted
         val lam = ESLam(fresh, cast, cs).withType(TForallSt(fresh, cast.ty.get, cs, expectedEffect))
         ELet(f, expr, lam).withType(expected, expr.effect | Sta)
       case _ => fail(s"cannot coerce type $from to $expected")
@@ -485,7 +479,6 @@ object Subst:
       case EDeref(t, st) => EDeref(expr(t), st.map(stage))
       case EAssign(a, b, st) => EAssign(expr(a), expr(b), st.map(stage))
       case EAscribe(t, tpe) => EAscribe(expr(t), ty(tpe))
-      case EEffCast(t, eff) => EEffCast(expr(t), stage(eff))
       case EIsApp(t) => EIsApp(expr(t))
       case ECBNApp(a, b) => ECBNApp(expr(a), expr(b))
     e.ty.foreach(t => result.withType(ty(t), stage(e.effect)))

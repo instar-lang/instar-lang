@@ -218,8 +218,6 @@ private def renderExpr(expr: Expr, parentPrec: Int): String =
     case EArrLen(a, st) =>
       s"len${renderStageValue(st)}(${renderExpr(a, 0)})"
 
-    case EEffCast(e, effect) =>
-      maybeParens(s"${renderExpr(e, 2)} |> ${renderStage(effect)}", parentPrec > 0)
 
     case EAscribe(e, asTy) =>
       maybeParens(s"${renderExpr(e, 0)} : ${renderType(asTy, 0)}", true)

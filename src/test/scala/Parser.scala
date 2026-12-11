@@ -135,8 +135,8 @@ class ParserTest extends FunSuite:
     assertEquals(parseType("Int ->[case(2, a, b)] Int"), TFun(TInt, TInt, SVar("b")))
   }
 
-  test("rejects compound stage positions") {
-    assertEquals(parse("1 |> 2"), EEffCast(ENum(1), Dyn))
+  test("rejects effect casts and compound stage positions") {
+    intercept[ParserException] { parse("1 |> 2") }
     intercept[ParserException] { parse("lift[1 | 2](1)") }
     intercept[ParserException] { parse("lift[case(1, 2, 1)](1)") }
     intercept[ParserException] { parseType("Int@(a | b)") }
