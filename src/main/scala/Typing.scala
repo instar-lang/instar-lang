@@ -63,6 +63,9 @@ object WF:
       case TRef(inner) =>
         WF(ctx, inner)
         ctx.constraints.assertStLeq(st, inner.stage)
+      case TArr(elem) =>
+        WF(ctx, elem)
+        ctx.constraints.assertStLeq(st, elem.stage)
       case TForallSt(s, body, constraints, effect) =>
         assert(ctx.constraints.implyStEq(st, Sta), "stage abstractions must be at stage 1")
         if ctx.containsStVar(s) then
@@ -354,8 +357,52 @@ class TypeChecker(mode: Mode):
             val rhs = check(ctx, value, elem)
             EAssign(typed, rhs, Some(st)).withType(TUnit.at(st), typed.effect | rhs.effect | st)
           case _ => fail(s"`:=` expects a reference on the left, found $ty")
-      case EArrAlloc(_, _, _) | EArrGet(_, _, _) | EArrSet(_, _, _, _) | EArrLen(_, _) =>
-        fail("arrays are not implemented in the type checker yet")
+      case EArrAlloc(_, _, None) | EArrGet(_, _, None) | EArrSet(_, _, _, None) | EArrLen(_, None)
+          if mode == Mode.Core =>
+        fail("core array operations require an explicit stage")
+      case EArrAlloc(size, init, stage) =>
+        val length = stage match
+          case Some(st) =>
+            WF(ctx, st)
+            check(ctx, size, TInt.at(st))
+          case None => infer(ctx, size)
+        val st = stage.getOrElse(length.ty.get.stage)
+        assert(length.ty.get.base == TInt, s"array size must be an integer, found ${length.ty.get}")
+        val value = infer(ctx, init)
+        ctx.constraints.assertStLeq(st, value.ty.get.stage)
+        EArrAlloc(length, value, Some(st)).withType(TArr(value.ty.get).at(st), length.effect | value.effect | st)
+      case EArrGet(array, index, stage) =>
+        val a = infer(ctx, array)
+        val ty = a.ty.get
+        val st = stage.getOrElse(ty.stage)
+        WF(ctx, st)
+        assert(ctx.constraints.implyStEq(st, ty.stage), s"array stage ${ty.stage} does not match get stage $st")
+        ty.base match
+          case TArr(elem) =>
+            val i = check(ctx, index, TInt.at(st))
+            EArrGet(a, i, Some(st)).withType(elem, a.effect | i.effect | st)
+          case _ => fail(s"`get` expects an array, found $ty")
+      case EArrSet(array, index, value, stage) =>
+        val a = infer(ctx, array)
+        val ty = a.ty.get
+        val st = stage.getOrElse(ty.stage)
+        WF(ctx, st)
+        assert(ctx.constraints.implyStEq(st, ty.stage), s"array stage ${ty.stage} does not match set stage $st")
+        ty.base match
+          case TArr(elem) =>
+            val i = check(ctx, index, TInt.at(st))
+            val v = check(ctx, value, elem)
+            EArrSet(a, i, v, Some(st)).withType(TUnit.at(st), a.effect | i.effect | v.effect | st)
+          case _ => fail(s"`set` expects an array, found $ty")
+      case EArrLen(array, stage) =>
+        val a = infer(ctx, array)
+        val ty = a.ty.get
+        val st = stage.getOrElse(ty.stage)
+        WF(ctx, st)
+        assert(ctx.constraints.implyStEq(st, ty.stage), s"array stage ${ty.stage} does not match len stage $st")
+        ty.base match
+          case TArr(_) => EArrLen(a, Some(st)).withType(TInt.at(st), a.effect | st)
+          case _ => fail(s"`len` expects an array, found $ty")
       case EAscribe(operand, asTy) =>
         WF(ctx, asTy)
         val typed = check(ctx, operand, asTy)
@@ -449,6 +496,10 @@ object Subst:
       case EAlloc(t, st) => EAlloc(expr(t), st.map(stage))
       case EDeref(t, st) => EDeref(expr(t), st.map(stage))
       case EAssign(a, b, st) => EAssign(expr(a), expr(b), st.map(stage))
+      case EArrAlloc(n, init, st) => EArrAlloc(expr(n), expr(init), st.map(stage))
+      case EArrGet(a, i, st) => EArrGet(expr(a), expr(i), st.map(stage))
+      case EArrSet(a, i, v, st) => EArrSet(expr(a), expr(i), expr(v), st.map(stage))
+      case EArrLen(a, st) => EArrLen(expr(a), st.map(stage))
       case EAscribe(t, tpe) => EAscribe(expr(t), ty(tpe))
       case EIsApp(t) => EIsApp(expr(t))
       case ECBNApp(a, b) => ECBNApp(expr(a), expr(b))

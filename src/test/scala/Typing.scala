@@ -257,6 +257,32 @@ class ElabTest extends FunSuite:
     assertEquals(run(s"run(($src)(3))"), Value.VNum(3))
   }
 
+  test("arrays elaborate at the stage of the array") {
+    val src = "let a = alloc(lift[2](2), lift[2](0.0)) in let u = set(a, 1, 3.5) in get(a, 1)"
+    val typed = elaborate(parse(src))
+    assertEquals(pretty.expr(typed),
+      "let a = alloc@2(lift[2](2), lift[2](0.0)) in let u = set@2(a, lift[2](1), lift[2](3.5)) in get@2(a, lift[2](1))")
+    assertEquals(typed.ty, Some(TFloat.at(Dyn)))
+    assertEquals(typed.effect, CodeGen)
+    assertEquals(run(s"run($src)"), Value.VFloat(3.5))
+  }
+
+  test("a static array can hold dynamic elements") {
+    val src = "let a = alloc(2, lift[2](3)) in get(a, len(a) - 1)"
+    val typed = elaborate(parse(src))
+    assertEquals(pretty.expr(typed), src)
+    assertEquals(typed.ty, Some(TInt.at(Dyn)))
+    assertEquals(run(s"run($src)"), Value.VNum(3))
+  }
+
+  test("array length at a polymorphic stage") {
+    val src = "sfun[s] => len(alloc@s(3, lift[s](0)))"
+    val typed = elaborate(parse(src))
+    assertEquals(pretty.expr(typed), "sfun[$s0] => len@$s0(alloc@$s0(lift[$s0](3), lift[$s0](0)))")
+    assertEquals(run(s"($src)[1]"), Value.VNum(3))
+    assertEquals(run(s"run(($src)[2])"), Value.VNum(3))
+  }
+
   test("floating-point arithmetic and conversion") {
     val src = "let x: Float = toFloat(3) in -x + 2.5 * 4.0 / 2.0 - 0.5"
     val typed = elaborate(parse(src))
@@ -701,6 +727,26 @@ class ElabNegativeTest extends FunSuite:
     intercept[TypeException] { elaborate(parse("fix f: Int -> Int. if true then fun(x: Int) => x else f")) }
     intercept[TypeException] { elaborate(parse("fix f: forall[s]. Int. if true then sfun[s] => 1 else f")) }
     intercept[TypeException] { elaborate(parse("fix f: Code[Int -> Int]. fun@2(x: Int@2) => x")) }
+  }
+
+  test("arrays require compatible element, size, index, and operation stages") {
+    intercept[TypeException] { elaborate(parse("fun(a: Array[Int]@2) => a")) }
+    intercept[TypeException] { elaborate(parse("alloc(false, 0)")) }
+    intercept[TypeException] { elaborate(parse("alloc@2(2, 0)")) }
+    intercept[TypeException] { elaborate(parse("get(alloc(2, 0), true)")) }
+    intercept[TypeException] { elaborate(parse("set(alloc(2, 0), 0, false)")) }
+    intercept[TypeException] { elaborate(parse("len(1)")) }
+    intercept[TypeException] { elaborate(parse("get@2(alloc(2, 0), 0)")) }
+    intercept[TypeException] { elaborate(parse("set@2(alloc(2, 0), 0, 1)")) }
+    intercept[TypeException] { elaborate(parse("len@2(alloc(2, 0))")) }
+  }
+
+  test("core array operations require explicit stages and staged operands") {
+    intercept[TypeException] { typeCheck(parse("alloc(2, 0)")) }
+    intercept[TypeException] { typeCheck(parse("get(alloc@1(2, 0), 0)")) }
+    intercept[TypeException] { typeCheck(parse("set(alloc@1(2, 0), 0, 1)")) }
+    intercept[TypeException] { typeCheck(parse("len(alloc@1(2, 0))")) }
+    intercept[TypeException] { typeCheck(parse("get@2(alloc@2(lift[2](2), lift[2](0)), 0)")) }
   }
 
   test("references require well-formed element stages and matching operation stages") {
