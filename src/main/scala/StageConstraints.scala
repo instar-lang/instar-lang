@@ -37,6 +37,10 @@ object StageConstraints:
           constraints.implyTyEq(la, ra) && constraints.implyTyEq(lb, rb) && constraints.implyStEq(le, re)
         case (TRef(a), TRef(b)) => constraints.implyTyEq(a, b)
         case (TArr(a), TArr(b)) => constraints.implyTyEq(a, b)
+        case (TVar(a), TVar(b)) => a == b
+        case (TForallTy(leftTypeVar, a, ae), TForallTy(rightTypeVar, b, be)) =>
+          val fresh = TVar(Counter.fresh)
+          constraints.implyTyEq(Subst.ty(a, leftTypeVar, fresh), Subst.ty(b, rightTypeVar, fresh)) && constraints.implyStEq(ae, be)
         case (TForallSt(s1, a, ac, ae), TForallSt(s2, b, bc, be)) =>
           val fresh = Counter.fresh
           val ac1 = Subst.constraints(ac, s1, SVar(fresh))

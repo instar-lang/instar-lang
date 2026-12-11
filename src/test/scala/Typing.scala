@@ -892,6 +892,12 @@ class CoreTypingTest extends FunSuite:
     assertEquals(typed.effect, Pure)
   }
 
+  test("an ascription checks an open expression in the supplied context") {
+    val ctx = Ctx() + "T" + ("x" -> TVar("T"))
+    val typed = new TypeChecker(Mode.Core).infer(ctx, parse("(x: T)"))
+    assertEquals(typed.ty, Some(TVar("T")))
+  }
+
   test("arithmetic keeps explicit stages and lifts") {
     {
       val typed = typeCheck(parse("1 +@1 2"))

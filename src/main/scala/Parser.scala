@@ -395,6 +395,9 @@ private case class Parser(tokens: Vector[Token]):
   private def parseSFun(): Expr =
     expect(Kind.SFun, "`sfun`")
     val binders = parseStageBinders()
+    binders.foreach { case (name, _) =>
+      if !isLowerName(name) then fail(s"Stage variables must be lowercase; found `$name`")
+    }
     val ann = parseOptionalTypeAnnotation()
     expect(Kind.FatArrow, "`=>`")
     val lam = binders.foldRight(parseExpr()) { case ((st, constraints), body) =>
@@ -740,10 +743,11 @@ private case class Parser(tokens: Vector[Token]):
           parseBracketStage(allowJoin = true)
         else
           expect(Kind.Dot, "`.`")
-          Sta
-        binders.zipWithIndex.foldRight(parseTypeExpr()) { case (((st, constraints), i), body) =>
-          if isLowerName(st) then TForallSt(st, body, constraints, if i == binders.size - 1 then effect else Sta).at()
-          else if constraints.isEmpty then TForallTy(st, body)
+          Pure
+        binders.zipWithIndex.foldRight(parseTypeExpr()) { case (((name, constraints), i), body) =>
+          val latent = if i == binders.size - 1 then effect else Pure
+          if isLowerName(name) then TForallSt(name, body, constraints, latent).at()
+          else if constraints.isEmpty then TForallTy(name, body, latent)
           else fail("Type binders cannot have stage constraints")
         }
       case Kind.Exists =>
@@ -812,8 +816,8 @@ private case class Parser(tokens: Vector[Token]):
       case TFun(arg, ret, _) => TFun(normalizeType(arg), normalizeType(ret))
       case TRef(inner) => TRef(normalizeType(inner))
       case TArr(inner) => TArr(normalizeType(inner))
-      case TForallTy(x, body) => TForallTy(x, normalizeType(body))
-      case TExistsTy(x, body) => TExistsTy(x, normalizeType(body))
+      case TForallTy(typeVar, body, _) => TForallTy(typeVar, normalizeType(body))
+      case TExistsTy(typeVar, body) => TExistsTy(typeVar, normalizeType(body))
       case TCon(name, args) => TCon(name, args.map {
         case t: Type => normalizeType(t)
         case _: Stage => Dyn
@@ -906,10 +910,10 @@ private case class Parser(tokens: Vector[Token]):
 
   private def parseStageBinders(): List[(String, List[StageConstraint])] =
     expect(Kind.LBracket, "`[`")
-    val names = ArrayBuffer(parseIdentifier("stage variable"))
+    val names = ArrayBuffer(parseBinderName("stage or type variable"))
     while at(Kind.Comma) do
       advance()
-      names += parseIdentifier("stage variable")
+      names += parseBinderName("stage or type variable")
     val constraints = ArrayBuffer.empty[StageConstraint]
     if at(Kind.Colon) then
       advance()

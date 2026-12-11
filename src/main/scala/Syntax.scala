@@ -45,9 +45,9 @@ enum Type:
   case TAt(t: Type, s: Stage)
   // Experimental:
   // Forall && Existential
-  case TVar(x: String)
-  case TForallTy(x: String, t: Type)
-  case TExistsTy(x: String, t: Type)
+  case TVar(typeVar: String)
+  case TForallTy(typeVar: String, t: Type, effect: Stage = Pure)
+  case TExistsTy(typeVar: String, t: Type)
   // ADT type constructor
   case TCon(name: String, args: List[Stage | Type])
 
@@ -67,8 +67,8 @@ enum Type:
     case TFun(arg, ret, _) => TFun(arg.erase, ret.erase)
     case TRef(inner) => TRef(inner.erase)
     case TArr(inner) => TArr(inner.erase)
-    case TForallTy(x, body) => TForallTy(x, body.erase)
-    case TExistsTy(x, body) => TExistsTy(x, body.erase)
+    case TForallTy(typeVar, t, _) => TForallTy(typeVar, t.erase)
+    case TExistsTy(typeVar, t) => TExistsTy(typeVar, t.erase)
     case TCon(name, args) => TCon(name, args.map {
       case t: Type => t.erase
       case _: Stage => Sta
@@ -113,11 +113,11 @@ enum Expr:
   case EIsApp(e: Expr)
   case ECBNApp(e1: Expr, e2: Expr)
   // Forall types
-  case ETLam(x: String, body: Expr)
+  case ETLam(typeVar: String, body: Expr)
   case ETApp(e: Expr, argTy: Type)
   // Existential types
   case EPack(witness: Type, e: Expr)
-  case EUnpack(tyName: String, x: String, packed: Expr, body: Expr)
+  case EUnpack(typeVar: String, x: String, packed: Expr, body: Expr)
   // ADTs, first stage only
   case ETypeDecl(name: String, params: List[String], ctors: List[Constructor], body: Expr)
   case ECon(name: String, args: List[Expr])
@@ -198,11 +198,11 @@ extension (e: Expr)
       case EVar(x) => if x == from then to else e
       case ESLam(s, body, constraints) => ESLam(s, body.subst(from, to), constraints)
       case ESApp(e, st) => ESApp(e.subst(from, to), st)
-      case ETLam(x, body) => ETLam(x, body.subst(from, to))
+      case ETLam(typeVar, body) => ETLam(typeVar, body.subst(from, to))
       case ETApp(e, argTy) => ETApp(e.subst(from, to), argTy)
       case EPack(witness, e) => EPack(witness, e.subst(from, to))
-      case EUnpack(tyName, x, packed, body) =>
-        EUnpack(tyName, x, packed.subst(from, to),
+      case EUnpack(typeVar, x, packed, body) =>
+        EUnpack(typeVar, x, packed.subst(from, to),
           if x == from then body else body.subst(from, to))
       case EIsApp(e) => EIsApp(e.subst(from, to))
       case ECBNApp(e1, e2) => ECBNApp(e1.subst(from, to), e2.subst(from, to))

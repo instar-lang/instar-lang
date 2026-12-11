@@ -20,6 +20,7 @@ class TypeException(message: String) extends RuntimeException(message)
 case class Ctx(
   env: Map[String, Type] = Map(),
   stEnv: Map[String, Set[StageConstraint]] = Map(),
+  tyEnv: List[String] = Nil,
 ):
   def +(xt: (String, Type)): Ctx = copy(env = env + xt)
   def +(s: String, cs: List[StageConstraint]): Ctx =
@@ -27,6 +28,7 @@ case class Ctx(
     val extended = copy(stEnv = stEnv + (s -> cs.toSet))
     cs.foreach { c => WF(extended, c.lower); WF(extended, c.upper) }
     extended
+  def +(typeVar: String): Ctx = copy(tyEnv = typeVar :: tyEnv)
   def constraints: List[StageConstraint] = stEnv.valuesIterator.flatten.toSet.toList
   def containsVar(x: String): Boolean = env.contains(x)
   def containsStVar(s: String): Boolean = stEnv.contains(s)
@@ -77,6 +79,11 @@ object WF:
           val inner = ctx + (s, constraints)
           WF(inner, body)
           WF(inner, effect, true)
+      case TVar(typeVar) => assert(ctx.tyEnv.contains(typeVar), s"unbound type variable `$typeVar`")
+      case TForallTy(typeVar, body, effect) =>
+        assert(ctx.constraints.implyStEq(st, Sta), "type abstractions must be at stage 1")
+        WF(ctx + typeVar, body)
+        WF(ctx, effect, true)
       case TAt(_, _) => fail("unexpected outer type annotation")
 
 def elaborate(expr: Expr): Expr = new TypeChecker(Mode.Elab).inferProgram(expr)
@@ -409,8 +416,21 @@ class TypeChecker(mode: Mode):
         (mode, typed) match
           case (Mode.Core, _) => EAscribe(typed, asTy).withType(asTy, typed.effect)
           case (Mode.Elab, _) => typed
-      case ETLam(_, _) | ETApp(_, _) =>
-        fail("type polymorphism (`tfun[T]` / `e[T]`) is not implemented in the type checker yet")
+      case ETLam(typeVar, body) =>
+        val fresh = Counter.fresh
+        val renamed = Subst.expr(body, typeVar, TVar(fresh))
+        val typed = infer(ctx + fresh, renamed)
+        ETLam(fresh, typed).withType(TForallTy(fresh, typed.ty.get, typed.effect), Pure)
+      case ETApp(e, arg) =>
+        WF(ctx, arg)
+        val typed = infer(ctx, e)
+        ctx.constraints.assertStLeq(typed.ty.get.stage, Sta)
+        typed.ty.get.base match
+          case TForallTy(typeVar, body, effect) =>
+            val result = Subst.ty(body, typeVar, arg)
+            WF(ctx, result)
+            ETApp(typed, arg).withType(result, typed.effect | effect)
+          case other => fail(s"expected a type-polymorphic type, found $other")
       case ETypeDecl(_, _, _, _) | ECon(_, _) | EMatch(_, _) =>
         fail("ADTs are not implemented in the type checker yet")
 
@@ -469,20 +489,36 @@ object Subst:
     def subst(st: Stage): Stage = Stage.substitute(st, from, to)
     cs.map(c => StageConstraint(subst(c.lower), subst(c.upper)))
 
-  def expr(e: Expr, from: String, to: Stage): Expr =
-    def stage(st: Stage): Stage = Stage.substitute(st, from, to)
+  def expr(e: Expr, from: String, to: Stage | Type): Expr =
+    def stage(st: Stage): Stage = to match
+      case target: Stage => Stage.substitute(st, from, target)
+      case _: Type => st
     def expr(t: Expr): Expr = Subst.expr(t, from, to)
-    def ty(t: Type): Type = Subst.ty(t, from, to)
+    def ty(t: Type): Type = to match
+      case target: Stage => Subst.ty(t, from, target)
+      case target: Type => Subst.ty(t, from, target)
+    def cs(constraints: List[StageConstraint]): List[StageConstraint] =
+      constraints.map(c => StageConstraint(stage(c.lower), stage(c.upper)))
+    val compoundType = to.isInstanceOf[Type] && !to.isInstanceOf[TVar]
     val result = e match
       case EUnit => return EUnit
-      case e: EFloat => e.copy()
       case e: ENum => e.copy()
+      case e: EFloat => e.copy()
       case e: EBool => e.copy()
       case e: EVar => e.copy()
       case e: ELoc => e.copy()
-      case ESLam(s, _, _) if s == from => return e
-      case ESLam(s, body, cs) => ESLam(s, expr(body), constraints(cs, from, to))
+      case ESLam(s, _, _) if to.isInstanceOf[Stage] && s == from => return e
+      case ESLam(s, body, constraints) if compoundType =>
+        val fresh = Counter.fresh
+        ESLam(fresh, expr(Subst.expr(body, s, SVar(fresh))), Subst.constraints(constraints, s, SVar(fresh)))
+      case ESLam(s, body, constraints) => ESLam(s, expr(body), cs(constraints))
       case ESApp(t, s) => ESApp(expr(t), stage(s))
+      case ETLam(typeVar, _) if to.isInstanceOf[Type] && typeVar == from => return e
+      case ETLam(typeVar, body) if compoundType || to == TVar(typeVar) =>
+        val fresh = Counter.fresh
+        ETLam(fresh, expr(Subst.expr(body, typeVar, TVar(fresh))))
+      case ETLam(typeVar, body) => ETLam(typeVar, expr(body))
+      case ETApp(t, arg) => ETApp(expr(t), ty(arg))
       case ELam(x, arg, body, ret) => ELam(x, arg.map(ty), expr(body), ret.map(ty))
       case EBNLam(x, arg, body, ret) => EBNLam(x, arg.map(ty), expr(body), ret.map(ty))
       case EApp(a, b, st) => EApp(expr(a), expr(b), st.map(stage))
@@ -501,24 +537,61 @@ object Subst:
       case EArrSet(a, i, v, st) => EArrSet(expr(a), expr(i), expr(v), st.map(stage))
       case EArrLen(a, st) => EArrLen(expr(a), st.map(stage))
       case EAscribe(t, tpe) => EAscribe(expr(t), ty(tpe))
+      case EPack(witness, payload) => EPack(ty(witness), expr(payload))
+      case EUnpack(typeVar, x, packed, body) if to.isInstanceOf[Type] && typeVar == from =>
+        EUnpack(typeVar, x, expr(packed), body)
+      case EUnpack(typeVar, x, packed, body) if compoundType || to == TVar(typeVar) =>
+        val fresh = Counter.fresh
+        EUnpack(fresh, x, expr(packed), expr(Subst.expr(body, typeVar, TVar(fresh))))
+      case EUnpack(typeVar, x, packed, body) => EUnpack(typeVar, x, expr(packed), expr(body))
       case EIsApp(t) => EIsApp(expr(t))
       case ECBNApp(a, b) => ECBNApp(expr(a), expr(b))
     e.ty.foreach(t => result.withType(ty(t), stage(e.effect)))
     result
 
-  def ty(tpe: Type, from: String, to: Stage): Type =
+  def ty(tpe: Type, stageVar: String, to: Stage): Type =
     tpe match
-      case TUnit | TInt | TFloat | TBool => tpe
-      case TAt(t, st) => TAt(ty(t, from, to), Stage.substitute(st, from, to))
-      case TFun(arg, ret, eff) => TFun(ty(arg, from, to), ty(ret, from, to), Stage.substitute(eff, from, to))
-      case TRef(t) => TRef(ty(t, from, to))
-      case TArr(t) => TArr(ty(t, from, to))
-      case TForallSt(s, _, _, _) if s == from => tpe
+      case TUnit | TInt | TBool | TFloat | TVar(_) => tpe
+      case TAt(t, st) => TAt(ty(t, stageVar, to), Stage.substitute(st, stageVar, to))
+      case TFun(arg, ret, eff) => TFun(ty(arg, stageVar, to), ty(ret, stageVar, to), Stage.substitute(eff, stageVar, to))
+      case TRef(t) => TRef(ty(t, stageVar, to))
+      case TArr(t) => TArr(ty(t, stageVar, to))
+      case TForallTy(typeVar, t, eff) => TForallTy(typeVar, ty(t, stageVar, to), Stage.substitute(eff, stageVar, to))
+      case TExistsTy(typeVar, t) => TExistsTy(typeVar, ty(t, stageVar, to))
+      case TCon(name, args) => TCon(name, args.map {
+        case st: Stage => Stage.substitute(st, stageVar, to)
+        case t: Type => ty(t, stageVar, to)
+      })
+      case TForallSt(s, _, _, _) if s == stageVar => tpe
       case TForallSt(s, t, cs, eff) if Stage.variables(to)(s) =>
         val fresh = Counter.fresh
         val renamed = TForallSt(fresh, ty(t, s, SVar(fresh)), constraints(cs, s, SVar(fresh)), Stage.substitute(eff, s, SVar(fresh)))
-        ty(renamed, from, to)
-      case TForallSt(s, t, cs, eff) => TForallSt(s, ty(t, from, to), constraints(cs, from, to), Stage.substitute(eff, from, to))
+        ty(renamed, stageVar, to)
+      case TForallSt(s, t, cs, eff) => TForallSt(s, ty(t, stageVar, to), constraints(cs, stageVar, to), Stage.substitute(eff, stageVar, to))
+
+  def ty(tpe: Type, from: String, to: Type): Type = tpe match
+    case TVar(typeVar) if typeVar == from => to
+    case TUnit | TInt | TBool | TFloat | TVar(_) => tpe
+    case TAt(t, st) => ty(t, from, to).at(st)
+    case TFun(arg, ret, effect) => TFun(ty(arg, from, to), ty(ret, from, to), effect)
+    case TRef(t) => TRef(ty(t, from, to))
+    case TArr(t) => TArr(ty(t, from, to))
+    case TForallTy(typeVar, _, _) if typeVar == from => tpe
+    case TForallTy(typeVar, t, effect) =>
+      val fresh = Counter.fresh
+      TForallTy(fresh, ty(ty(t, typeVar, TVar(fresh)), from, to), effect)
+    case TExistsTy(typeVar, _) if typeVar == from => tpe
+    case TExistsTy(typeVar, t) =>
+      val fresh = Counter.fresh
+      TExistsTy(fresh, ty(ty(t, typeVar, TVar(fresh)), from, to))
+    case TForallSt(s, t, cs, effect) =>
+      val fresh = Counter.fresh
+      TForallSt(fresh, ty(ty(t, s, SVar(fresh)), from, to),
+        constraints(cs, s, SVar(fresh)), Stage.substitute(effect, s, SVar(fresh)))
+    case TCon(name, args) => TCon(name, args.map {
+      case t: Type => ty(t, from, to)
+      case st: Stage => st
+    })
 
 def freshenStageBinder(lam: ESLam): ESLam =
   val fresh = Counter.fresh

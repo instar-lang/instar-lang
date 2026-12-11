@@ -240,9 +240,17 @@ private def renderType(ty: Type, parentPrec: Int): String = ty match
   case TBool => "Bool"
   case TRef(inner) => s"Ref[${renderType(inner, 0)}]"
   case TArr(t) => s"Array[${renderType(t, 0)}]"
-  case TForallTy(x, t) => maybeParens(s"forall[$x]. ${renderType(t, 0)}", parentPrec > 0)
-  case TExistsTy(x, t) => maybeParens(s"exists[$x]. ${renderType(t, 0)}", parentPrec > 0)
-  case TVar(x) => x
+  case TForallTy(typeVar, t, effect) =>
+    val arrow = if effect == Pure then "." else s" =>[${renderStage(effect)}]"
+    maybeParens(s"forall[$typeVar]$arrow ${renderType(t, 0)}", parentPrec > 0)
+  case TExistsTy(typeVar, t) =>
+    maybeParens(s"exists[$typeVar]. ${renderType(t, 0)}", parentPrec > 0)
+  case TVar(typeVar) => typeVar
+  case TCon(name, args) =>
+    name + (if args.isEmpty then "" else args.map {
+      case st: Stage => renderStage(st)
+      case ty: Type => renderType(ty, 0)
+    }.mkString("[", ", ", "]"))
   case TForallSt(s, body, constraints, effect) =>
     val arrow = if effect == Pure then "." else s" =>[${renderStage(effect)}]"
     maybeParens(s"forall[$s${renderConstraints(constraints)}]$arrow ${renderType(body, 0)}", parentPrec > 0)
