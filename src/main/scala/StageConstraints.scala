@@ -47,6 +47,9 @@ object StageConstraints:
         case (TForallTy(leftTypeVar, a, ae), TForallTy(rightTypeVar, b, be)) =>
           val fresh = TVar(Counter.fresh)
           constraints.implyTyEq(Subst.ty(a, leftTypeVar, fresh), Subst.ty(b, rightTypeVar, fresh)) && constraints.implyStEq(ae, be)
+        case (TExistsTy(leftTypeVar, a), TExistsTy(rightTypeVar, b)) =>
+          val fresh = TVar(Counter.fresh)
+          constraints.implyTyEq(Subst.ty(a, leftTypeVar, fresh), Subst.ty(b, rightTypeVar, fresh))
         case (TForallSt(s1, a, ac, ae), TForallSt(s2, b, bc, be)) =>
           val fresh = Counter.fresh
           val ac1 = Subst.constraints(ac, s1, SVar(fresh))

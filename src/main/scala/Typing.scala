@@ -99,6 +99,9 @@ object WF:
           case (param, arg: Type) if param.head.isUpper => WF(ctx, arg)
           case (param, _) => fail(s"wrong kind of argument for `$param` in `$name`")
         }
+      case TExistsTy(typeVar, body) =>
+        assert(ctx.constraints.implyStEq(st, Sta), "existential packages must be at stage 1")
+        WF(ctx + typeVar, body)
       case TAt(_, _) => fail("unexpected outer type annotation")
 
 def elaborate(expr: Expr): Expr = new TypeChecker(Mode.Elab).inferProgram(expr)
@@ -144,8 +147,21 @@ class TypeChecker(mode: Mode):
         val typed = infer(Ctx(), e)
         assert(Nil.implyStEq(typed.ty.get.stage, Dyn), s"`run` expects stage 2, found ${typed.ty.get}")
         ERun(typed).withType(typed.ty.get.erase)
-      case EPack(_, _) | EUnpack(_, _, _, _) =>
-        fail("existential types (`pack` / `unpack`) are not implemented in the type checker yet")
+      case EPack(_, _) => fail("pack requires an expected existential type")
+      case EUnpack(typeVar, x, packed, body) =>
+        val typedPackage = infer(ctx, packed)
+        val packageTy = typedPackage.ty.get
+        packageTy.base match
+          case TExistsTy(hidden, payloadTy) =>
+            ctx.constraints.assertStLeq(packageTy.stage, Sta)
+            val fresh = Counter.fresh
+            val openedTy = Subst.ty(payloadTy, hidden, TVar(fresh))
+            val inner = (ctx + fresh) + (x -> openedTy)
+            val typedBody = infer(inner, Subst.expr(body, typeVar, TVar(fresh)))
+            val resultTy = typedBody.ty.get
+            WF(ctx, resultTy)
+            EUnpack(fresh, x, typedPackage, typedBody).withType(resultTy, typedPackage.effect | typedBody.effect)
+          case _ => fail(s"unpack expects an existential type, found $packageTy")
       case ELoc(_) => fail("cannot type-check internal location expressions")
       case EIsApp(e) =>
         val typed = infer(ctx, e)
@@ -429,7 +445,7 @@ class TypeChecker(mode: Mode):
         WF(ctx, asTy)
         val typed = check(ctx, operand, asTy)
         (mode, typed) match
-          case (Mode.Core, _) => EAscribe(typed, asTy).withType(asTy, typed.effect)
+          case (Mode.Elab, _: EPack) | (Mode.Core, _) => EAscribe(typed, asTy).withType(asTy, typed.effect)
           case (Mode.Elab, _) => typed
       case ETLam(typeVar, body) =>
         val fresh = Counter.fresh
@@ -512,14 +528,24 @@ class TypeChecker(mode: Mode):
         EMatch(typed, branches).withType(body.ty.get,
           branches.foldLeft(typed.effect)((effect, branch) => effect | branch.body.effect))
 
-  def check(ctx: Ctx, expr: Expr, expected: Type): Expr =
-    val typed = infer(ctx, expr)
-    mode match
-      case Mode.Elab => coerce(ctx, typed, expected)
-      case Mode.Core =>
-        assert(ctx.constraints.implyTyEq(typed.ty.get, expected),
-          s"type mismatch: found ${typed.ty.get}, expected $expected")
-        typed
+  def check(ctx: Ctx, expr: Expr, expected: Type): Expr = expr match
+    case EPack(witness, payload) =>
+      expected.base match
+        case TExistsTy(hidden, bodyTy) =>
+          WF(ctx, witness)
+          val payloadTy = Subst.ty(bodyTy, hidden, witness)
+          WF(ctx, payloadTy)
+          val checked = check(ctx, payload, payloadTy)
+          EPack(witness, checked).withType(expected, checked.effect)
+        case _ => fail(s"pack requires an existential type, found $expected")
+    case _ =>
+      val typed = infer(ctx, expr)
+      mode match
+        case Mode.Elab => coerce(ctx, typed, expected)
+        case Mode.Core =>
+          assert(ctx.constraints.implyTyEq(typed.ty.get, expected),
+            s"type mismatch: found ${typed.ty.get}, expected $expected")
+          typed
 
   def coerce(ctx: Ctx, expr: Expr, expected: Type): Expr =
     val from = expr.ty.get

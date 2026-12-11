@@ -157,9 +157,9 @@ private def renderExpr(expr: Expr, parentPrec: Int): String =
         parentPrec > 0,
       )
 
-    case EUnpack(tyName, x, packed, body) =>
+    case EUnpack(typeVar, x, packed, body) =>
       maybeParens(
-        s"unpack [$tyName, $x] = ${renderExpr(packed, 0)} in ${renderExpr(body, 0)}",
+        s"unpack [$typeVar, $x] = ${renderExpr(packed, 0)} in ${renderExpr(body, 0)}",
         parentPrec > 0,
       )
 

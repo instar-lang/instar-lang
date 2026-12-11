@@ -516,8 +516,8 @@ private case class Parser(tokens: Vector[Token]):
   private def parseUnpack(): Expr =
     expect(Kind.Unpack, "`unpack`")
     expect(Kind.LBracket, "`[`")
-    val tyName = parseIdentifier("type variable")
-    if !isUpperName(tyName) then fail(s"Existential type variables must be uppercase; found `$tyName`")
+    val typeVar = parseIdentifier("type variable")
+    if !isUpperName(typeVar) then fail(s"Existential type variables must be uppercase; found `$typeVar`")
     expect(Kind.Comma, "`,` between type variable and binder")
     val x = parseVarBinder("binding name")
     expect(Kind.RBracket, "`]`")
@@ -525,7 +525,7 @@ private case class Parser(tokens: Vector[Token]):
     val packed = parseExpr()
     expect(Kind.In, "`in`")
     val body = parseExpr()
-    EUnpack(tyName, x, packed, body)
+    EUnpack(typeVar, x, packed, body)
 
   private def parseComparison(): Expr =
     var expr = parseAdditive()
