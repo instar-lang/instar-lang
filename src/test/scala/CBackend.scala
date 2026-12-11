@@ -94,17 +94,17 @@ class CBackendTest extends FunSuite:
     }
   }
 
-  test("annotated fix elaborates a computed body for the C backend") {
+  test("explicit core fix compiles an annotated recursive lambda") {
     val src = """
       let make = fun@2(n: Code[Int]) => n +@2 lift[2](1) in
-      let f = fix f: Code[Int -> Int]. make in f(lift[2](41))@2
+      let f = fix@2 f: Code[Int -> Int]. fun@2(n: Code[Int]) => make(n)@2 in f(lift[2](41))@2
     """
     assertEquals(runCompiledC(CBackend.compileResult(eval(elaborate(parse(src))))), "42")
   }
 
-  test("compiled elaborated fix supports a symbolic outer stage") {
+  test("compiled core fix supports a symbolic outer stage") {
     val src = """
-      let fact = (sfun[s] => fix f: (Int@s -> Int@s)@s.
+      let fact = (sfun[s] => fix@s f: (Int@s -> Int@s)@s.
         fun@s(n: Int@s) => if@s n <=@s lift[s](1) then lift[s](1)
           else n *@s f(n -@s lift[s](1))@s)[2]
       in fact(lift[2](5))@2

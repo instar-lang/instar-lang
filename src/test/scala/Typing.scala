@@ -576,71 +576,46 @@ class ElabTest extends FunSuite:
 
   }
 
-  test("fix selects its stage from the declared recursive type") {
-    val static = "fix f: Int -> Int. fun(n: Int) => if n <= 0 then 1 else f(n - 1)"
-    assertEquals(pretty.expr(elaborate(parse(static))),
+  test("fix checks an annotated ordinary recursive body") {
+    val src = "fix f: Int -> Int. fun(n: Int) => if n <= 0 then 1 else f(n - 1)"
+    val typed = elaborate(parse(src))
+    assertEquals(pretty.expr(typed),
       "letrec f (n: Int): Int = if n <= 0 then 1 else f (n - 1) in f")
-    assertEquals(run(s"($static)(3)"), Value.VNum(1))
-    assertEquals(pretty.expr(elaborate(parse("fix@1 f: Int -> Int. fun(n: Int) => n"))),
-      "letrec f (n: Int): Int = n in f")
-    val dynamic = "fix f: Code[Int -> Int]. fun@2(n: Code[Int]) => if n <= 0 then lift[2](1) else f(n - 1)"
-    assertEquals(run(s"run(($dynamic)(3))"), Value.VNum(1))
+    assertEquals(run(s"($src)(3)"), Value.VNum(1))
   }
 
-  test("fix preserves a symbolic outer stage") {
-    val src = "sfun[s] => fix@s f: (Int@s -> Int@s)@s. " +
-      "fun@s(n: Int@s) => if n <= 0 then lift[s](1) else f(n - 1)"
+  test("ordinary recursion can return a staged value") {
+    val src = "sfun[s] => fix f: Int ->[s] Int@s. fun(n: Int) => if n <= 0 then lift[s](1) else f(n - 1)"
+    val typed = elaborate(parse(src))
+    assertEquals(pretty.expr(typed),
+      "sfun[$s0] => letrec f (n: Int): Int @ $s0 = if n <= 0 then lift[$s0](1) else f (n - 1) in f")
     assertEquals(run(s"($src)[1](3)"), Value.VNum(1))
-    assertEquals(run(s"run(($src)[2](lift[2](3)))"), Value.VNum(1))
+    assertEquals(run(s"run(($src)[2](3))"), Value.VNum(1))
   }
 
   test("fix supports annotated polymorphic recursion") {
     val src = "fix f: forall[s]. Int ->[s] Int@s. sfun[s] => fun(n: Int) => " +
       "if n <= 0 then lift[s](1) else f[s](n - 1)"
+    assertEquals(pretty.expr(elaborate(parse(src))),
+      "letrec f[$s0] (n: Int): Int @ $s0 = if n <= 0 then lift[$s0](1) else f[$s0] (n - 1) in f")
     assertEquals(run(s"($src)[1](3)"), Value.VNum(1))
     assertEquals(run(s"run(($src)[2](3))"), Value.VNum(1))
   }
 
-  test("fix delays a computed function body until calls") {
-    {
-      val src = """
-        let cell = ref(0) in
-        let f = fix f: Int -> Int.
-          let ignored = cell := !cell + 1 in fun(n: Int) => n in
-        let before = !cell in let first = f(1) in let second = f(2) in
-        before * 100 + !cell
-      """
-      assertEquals(run(src), Value.VNum(2))
-    }
-    {
-      val src = """
-        let cell = ref@2(lift[2](0)) in
-        letrec f: Code[Int -> Int] =
-          let ignored = cell :=@2 !@2 cell + 1 in fun@2(n: Code[Int]) => n
-        in let before = !@2 cell in let first = f(1) in let second = f(2) in
-        before * 100 + !@2 cell
-      """
-      assertEquals(run(s"run($src)"), Value.VNum(2))
-    }
+  test("stage-polymorphic recursion can produce a primitive value") {
+    val src = "fix f: forall[s] =>[s] Int@s. sfun[s] => lift[s](7)"
+    val typed = elaborate(parse(src))
+    assertEquals(pretty.expr(typed), "letrec f[$s0] = lift[$s0](7) in f")
+    assertEquals(run(s"($src)[1]"), Value.VNum(7))
+    assertEquals(run(s"run(($src)[2])"), Value.VNum(7))
   }
 
-  test("fix delays a computed polymorphic body until stage instantiation") {
-    {
-      val src = "fix f: forall[s]. Int@s -> Int@s. " +
-        "if true then sfun[s] => fun(x: Int@s) => x else f"
-      assertEquals(run(s"($src)[1](3)"), Value.VNum(3))
-      assertEquals(run(s"run(($src)[2](3))"), Value.VNum(3))
-    }
-    {
-      val src = """
-        let cell = ref(0) in
-        letrec f: forall[s]. Int =
-          let ignored = cell := !cell + 1 in sfun[s] => 1
-        in let before = !cell in let first = f[1] in let second = f[2] in
-        before * 100 + !cell
-      """
-      assertEquals(run(src), Value.VNum(2))
-    }
+  test("stage-polymorphic recursion checks the body effect bound") {
+    val src = "fix f: forall[s] =>[2] Int@s. sfun[s] => lift[s](7)"
+    val typed = elaborate(parse(src))
+    assertEquals(pretty.expr(typed), "letrec f[$s0] = lift[$s0](7) in f")
+    val checked = typeCheck(typed)
+    assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
   }
 
   test("coerce primitives") {
@@ -691,6 +666,12 @@ class ElabNegativeTest extends FunSuite:
     intercept[TypeException] { elaborate(parse("if true then 1 else lift[2](2)")) }
     intercept[TypeException] { elaborate(parse("if lift[2](true) then 1 else 2")) }
     intercept[TypeException] { elaborate(parse("sfun[s] => fun(b: Bool@s) => if b then 1 else 2")) }
+  }
+
+  test("surface recursion requires an explicit abstraction at stage 1") {
+    intercept[TypeException] { elaborate(parse("fix f: Int -> Int. if true then fun(x: Int) => x else f")) }
+    intercept[TypeException] { elaborate(parse("fix f: forall[s]. Int. if true then sfun[s] => 1 else f")) }
+    intercept[TypeException] { elaborate(parse("fix f: Code[Int -> Int]. fun@2(x: Int@2) => x")) }
   }
 
   test("references require well-formed element stages and matching operation stages") {

@@ -221,70 +221,71 @@ class TypeChecker(mode: Mode):
         mode match
           case Mode.Core => lifted
           case Mode.Elab => if ctx.constraints.implyTyEq(ty, targetTy) then typed else lifted
-      case e: ELetRec =>
-        if mode == Mode.Elab then
-          e.rhs match
-            case EAscribe(rhs, ty) =>
-              WF(ctx, ty)
-              val st = ty.stage
-              e.st.foreach(s =>
-                WF(ctx, s)
-                assert(ctx.constraints.implyStEq(s, st), s"letrec stage $s does not match recursive type $ty"))
-              val recursive = ctx + (e.f -> ty)
-              val delayed = (rhs, ty.base) match
-                case (ELam(x, Some(argAnn), body, retAnn), TFun(arg, ret, effect))
-                    if ctx.constraints.implyStEq(st, Sta) && ctx.constraints.implyTyEq(argAnn, arg) =>
-                  WF(ctx, argAnn)
-                  val bodyCtx = recursive + (x -> arg)
-                  val typed = retAnn match
-                    case Some(annotation) =>
-                      WF(ctx, annotation)
-                      coerce(bodyCtx, check(bodyCtx, body, annotation), ret)
-                    case None => check(bodyCtx, body, ret)
-                  ctx.constraints.assertStLeq(typed.effect, effect)
-                  val cast = typed
-                  ELam(x, Some(arg), cast, Some(ret)).withType(ty)
-                case (_, TFun(arg, ret, effect)) =>
-                  val typed = check(recursive, rhs, ty)
-                  val x = Counter.fresh
-                  val call = EApp(typed, EVar(x).withType(arg), Some(st)).withType(ret, typed.effect | effect | st)
-                  ctx.constraints.assertStLeq(scase(st, call.effect, Sta), effect)
-                  val castEffect = call.effect | effect
-                  val body = call
-                  val lam = ELam(x, Some(arg), body, Some(ret)).withType(TFun(arg, ret, body.effect))
-                  val lifted = if ctx.constraints.implyStEq(st, Sta) then lam
-                    else ELift(lam, st).withType(ty, st)
-                  lifted.withType(ty)
-                case (_, TForallSt(s, inner, constraints, effect)) =>
-                  val typed = check(recursive, rhs, ty)
-                  val fresh = Counter.fresh
-                  val stage = SVar(fresh)
-                  val innerCtx = recursive + (fresh, Subst.constraints(constraints, s, stage))
-                  val targetEffect = Stage.substitute(effect, s, stage)
-                  val call = ESApp(typed, stage).withType(Subst.ty(inner, s, stage), typed.effect | targetEffect)
-                  innerCtx.constraints.assertStLeq(call.effect, targetEffect)
-                  val body = call
-                  ESLam(fresh, body, Subst.constraints(constraints, s, stage)).withType(ty)
-                case _ => fail(s"letrec requires a function or stage-polymorphic type, found $ty")
-              val body = infer(recursive, e.body)
-              ELetRec(e.f, delayed, body, Some(st)).withType(body.ty.get, delayed.effect | body.effect | st)
-            case _ => fail(s"recursive `letrec` binding `${e.f}` needs a type annotation or an annotated function header")
-        else
-          val st = e.st.getOrElse(fail("core recursive bindings require an explicit stage"))
-          WF(ctx, st)
-          val recTy = e.rhs.ty.getOrElse(e.rhs match
-            case EAscribe(_, ty) => ty
-            case ELam(_, Some(arg), _, Some(ret)) => TFun(arg, ret)
-            case _ => fail(s"core recursive binding `${e.f}` needs a type annotation"))
-          WF(ctx, recTy)
-          assert(ctx.constraints.implyStEq(recTy.stage, st), s"letrec stage $st does not match recursive type $recTy")
-          recTy.base match
-            case _: TFun | _: TForallSt => ()
-            case _ => fail(s"letrec requires a function or stage-polymorphic type, found $recTy")
-          val recursive = ctx + (e.f -> recTy)
-          val rhs = check(recursive, e.rhs, recTy)
-          val body = infer(recursive, e.body)
-          ELetRec(e.f, rhs, body, Some(st)).withType(body.ty.get, rhs.effect | body.effect | st)
+      case ELetRec(f, rhsExpr, inExpr, None) if mode == Mode.Elab =>
+        rhsExpr match
+          case EAscribe(rhs, ty) =>
+            WF(ctx, ty)
+            assert(ctx.constraints.implyStEq(ty.stage, Sta), "surface recursion must be at stage 1")
+            val recursive = ctx + (f -> ty)
+            val delayed = (rhs, ty.base) match
+              case (ELam(x, Some(argAnn), body, retAnn), TFun(arg, ret, effect)) =>
+                WF(ctx, argAnn)
+                assert(ctx.constraints.implyTyEq(argAnn, arg), "recursive parameter type does not match its annotation")
+                val inner = recursive + (x -> arg)
+                val typed = retAnn match
+                  case Some(annotation) =>
+                    WF(ctx, annotation)
+                    coerce(inner, check(inner, body, annotation), ret)
+                  case None => check(inner, body, ret)
+                ctx.constraints.assertStLeq(typed.effect, effect)
+                ELam(x, Some(arg), typed.withType(ret, effect), Some(ret)).withType(ty)
+              case (lam: ESLam, TForallSt(t, target, targetCs, effect)) =>
+                val ESLam(s, body, constraints) = freshenStageBinder(lam)
+                val cs = Subst.constraints(targetCs, t, SVar(s))
+                assert(ctx.constraints.implyCsEq(constraints, cs), "recursive stage constraints do not match its annotation")
+                val inner = recursive + (s, constraints)
+                val ret = Subst.ty(target, t, SVar(s))
+                val latent = Stage.substitute(effect, t, SVar(s))
+                val typed = check(inner, body, ret)
+                inner.constraints.assertStLeq(typed.effect, latent)
+                ESLam(s, typed.withType(ret, latent), constraints).withType(ty)
+              case _ => fail("surface recursion requires a function or stage abstraction")
+            val body = infer(recursive, inExpr)
+            ELetRec(f, delayed, body, Some(Sta)).withType(body.ty.get, body.effect)
+          case _ => fail(s"recursive `letrec` binding `$f` needs a type annotation or an annotated function header")
+      case ELetRec(f, rhsExpr, inExpr, Some(st)) =>
+        WF(ctx, st)
+        val rhsTy = rhsExpr.ty.getOrElse(rhsExpr match
+          case EAscribe(_, ty) => ty
+          case ELam(_, Some(arg), _, Some(ret)) => TFun(arg, ret)
+          case _ => fail(s"core recursive binding `$f` needs a type annotation"))
+        WF(ctx, rhsTy)
+        assert(ctx.constraints.implyStEq(rhsTy.stage, st), s"letrec stage $st does not match recursive type $rhsTy")
+        rhsTy.base match
+          case _: TFun | _: TForallSt => ()
+          case _ => fail(s"letrec requires a function or stage-polymorphic type, found $rhsTy")
+        val recursive = ctx + (f -> rhsTy)
+        val rhs = rhsExpr match
+          case _: ELam | _: ESLam if mode == Mode.Core =>
+            val typed = infer(recursive, rhsExpr)
+            val actual = typed.ty.get
+            val bounded = (actual.base, rhsTy.base) match
+              case (TFun(arg, ret, effect), TFun(_, _, bound)) =>
+                ctx.constraints.assertStLeq(effect, bound)
+                TFun(arg, ret, bound).at(actual.stage)
+              case (TForallSt(s, result, cs, effect), TForallSt(t, _, _, bound)) =>
+                val bodyBound = Stage.substitute(bound, t, SVar(s))
+                (ctx.constraints ++ cs).assertStLeq(effect, bodyBound)
+                TForallSt(s, result, cs, bodyBound).at(actual.stage)
+              case _ => actual
+            assert(ctx.constraints.implyTyEq(bounded, rhsTy),
+              s"type mismatch: found $actual, expected $rhsTy")
+            typed.withType(rhsTy)
+          case _ => check(recursive, rhsExpr, rhsTy)
+        val body = infer(recursive, inExpr)
+        ELetRec(f, rhs, body, Some(st)).withType(body.ty.get, rhs.effect | body.effect | st)
+      case ELetRec(_, _, _, None) =>
+        fail("core recursive bindings require an explicit stage")
       case ECond(condition, thenExpr, elseExpr, stage) if mode == Mode.Elab =>
         val cond = stage match
           case Some(st) =>
