@@ -246,10 +246,10 @@ private def renderType(ty: Type, parentPrec: Int): String = ty match
   case TExistsTy(x, t) => maybeParens(s"exists[$x]. ${renderType(t, 0)}", parentPrec > 0)
   case TVar(x) => x
   case TForallSt(s, body, constraints, effect) =>
-    val arrow = if effect == Sta then "." else s" =>[${renderStage(effect)}]"
+    val arrow = if effect == Pure then "." else s" =>[${renderStage(effect)}]"
     maybeParens(s"forall[$s${renderConstraints(constraints)}]$arrow ${renderType(body, 0)}", parentPrec > 0)
   case TFun(arg, ret, effect) =>
-    val arrow = if effect == Sta then "->" else s"->[${renderStage(effect)}]"
+    val arrow = if effect == Pure then "->" else s"->[${renderStage(effect)}]"
     maybeParens(s"${renderType(arg, 1)} $arrow ${renderType(ret, 0)}", parentPrec > 0)
   case TAt(t, SNum(1)) => renderType(t, parentPrec)
   case TAt(base, stage) =>

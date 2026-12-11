@@ -322,7 +322,7 @@ private case class Parser(tokens: Vector[Token]):
         var expr = parseAssignment()
         while at(Kind.Pipe) do
           advance()
-          expr = EEffCast(expr, parseStage())
+          expr = EEffCast(expr, parseStage(allowJoin = true))
         expr
 
   private def parseAssignment(): Expr =
@@ -747,7 +747,7 @@ private case class Parser(tokens: Vector[Token]):
         val binders = parseStageBinders()
         val effect = if at(Kind.FatArrow) then
           advance()
-          parseBracketStage()
+          parseBracketStage(allowJoin = true)
         else
           expect(Kind.Dot, "`.`")
           Sta
@@ -771,7 +771,7 @@ private case class Parser(tokens: Vector[Token]):
     val lhs = parseAtType()
     if at(Kind.Arrow) then
       advance()
-      val effect = if at(Kind.LBracket) then parseBracketStage() else Sta
+      val effect = if at(Kind.LBracket) then parseBracketStage(allowJoin = true) else Pure
       TFun(lhs, parseTypeExpr(), effect).at()
     else lhs
 
@@ -881,20 +881,20 @@ private case class Parser(tokens: Vector[Token]):
       case (HeaderBinder.Term(_, ty), acc) => TFun(ty, acc)
     }
 
-  private def parseStage(allowJoin: Boolean = true): Stage =
+  private def parseStage(allowJoin: Boolean = false): Stage =
     def atom(): Stage = current.kind match
       case Kind.IntLit =>
         val n = advance().lexeme.toInt
         if n != 1 && n != 2 then fail("Stage indices must be 1 or 2")
         SNum(n)
-      case Kind.Identifier if current.lexeme == "case" && peek(1).kind == Kind.LParen =>
+      case Kind.Identifier if allowJoin && current.lexeme == "case" && peek(1).kind == Kind.LParen =>
         advance()
         advance()
         val cond = parseStage()
         expect(Kind.Comma, "`,`")
-        val static = parseStage()
+        val static = parseStage(allowJoin = true)
         expect(Kind.Comma, "`,`")
-        val dynamic = parseStage()
+        val dynamic = parseStage(allowJoin = true)
         expect(Kind.RParen, "`)`")
         scase(cond, static, dynamic)
       case Kind.Identifier =>
@@ -903,12 +903,13 @@ private case class Parser(tokens: Vector[Token]):
         else fail(s"Stage variables must be lowercase; found `$name`")
       case Kind.LParen =>
         advance()
-        val stage = parseStage()
+        val stage = parseStage(allowJoin)
         expect(Kind.RParen, "`)` after stage expression")
         stage
       case _ => fail("Expected a stage")
     var stage = atom()
-    while allowJoin && at(Kind.Join) do
+    while allowJoin && at(Kind.Join) &&
+        !(peek(1).kind == Kind.Identifier && isUpperName(peek(1).lexeme)) do
       advance()
       stage = stage | atom()
     stage
@@ -941,9 +942,9 @@ private case class Parser(tokens: Vector[Token]):
     else
       None
 
-  private def parseBracketStage(): Stage =
+  private def parseBracketStage(allowJoin: Boolean = false): Stage =
     expect(Kind.LBracket, "`[`")
-    val st = parseStage()
+    val st = parseStage(allowJoin)
     expect(Kind.RBracket, "`]`")
     st
 

@@ -4,11 +4,13 @@ import scala.language.implicitConversions
 
 enum Stage:
   case SNum(n: Int)
-  case SVar(x: String)
+  case SVar(s: String)
   case SJoin(left: Stage, right: Stage)
   case SCase(cond: Stage, static: Stage, dynamic: Stage)
 
   def |(other: Stage): Stage = Stage.join(this, other)
+
+  def ?(static: Stage, dynamic: Stage): Stage = Stage.scase(this, static, dynamic)
 
 object Stage:
   def join(left: Stage, right: Stage): Stage = (left, right) match
@@ -36,10 +38,10 @@ case class StageConstraint(lower: Stage, upper: Stage)
 
 enum Type:
   case TUnit, TInt, TBool, TFloat
-  case TFun(t1: Type, t2: Type, effect: Stage = Sta)
+  case TFun(t1: Type, t2: Type, effect: Stage = Pure)
   case TRef(t: Type)
   case TArr(t: Type)
-  case TForallSt(s: String, t: Type, constraints: List[StageConstraint] = Nil, effect: Stage = Sta)
+  case TForallSt(s: String, t: Type, constraints: List[StageConstraint] = Nil, effect: Stage = Pure)
   case TAt(t: Type, s: Stage)
   // Experimental:
   // Forall && Existential
@@ -77,7 +79,7 @@ type Loc = Int
 
 enum Expr:
   var ty: Option[Type] = None
-  var effect: Stage = Sta
+  var effect: Stage = Pure
   def withType(t: Type, eff: Stage = effect): Expr = { ty = Some(t); effect = eff; this }
   case EUnit
   case ENum(i: Int)
@@ -127,6 +129,8 @@ case class MatchCase(con: String, binders: List[String], body: Expr)
 
 val Sta = Stage.SNum(1)
 val Dyn = Stage.SNum(2)
+val Pure = Sta
+val CodeGen = Dyn
 
 extension (e: Expr)
   def isPure: Boolean =

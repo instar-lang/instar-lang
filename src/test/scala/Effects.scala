@@ -105,7 +105,7 @@ class EffectElaborationTest extends FunSuite:
   }
 
   test("stage cases select their branch during staging") {
-    val typed = elaborate(parse("lift[case(1, 2, 1)](1)"))
+    val typed = elaborate(ELift(ENum(1), scase(Sta, Dyn, Sta)))
     assertEquals(pretty.expr(typed),
       "lift[2](1)")
     assert(Nil.implyTyEq(typed.ty.get, TInt.at(Dyn)))
@@ -142,7 +142,7 @@ class EffectElaborationTest extends FunSuite:
   }
 
   test("stage substitution folds joins and effects after instantiation") {
-    val typed = elaborate(parse("(sfun[s] => lift[s | 2](1))[1]"))
+    val typed = elaborate(ESApp(ESLam("s", ELift(ENum(1), SVar("s") | Dyn), Nil), Sta))
     assertEquals(pretty.expr(typed), "(sfun[s] => lift[(s | 2)](1))[1]")
     assertEquals(typed.ty, Some(TInt.at(Dyn)))
     assertEquals(typed.effect, Dyn)
@@ -200,6 +200,6 @@ class EffectNegativeTest extends FunSuite:
 
   test("effects and compound stages must be scoped") {
     intercept[TypeException] { elaborate(parse("fun(x: Int ->[missing] Int) => x")) }
-    intercept[TypeException] { elaborate(parse("lift[1 | missing](1)")) }
+    intercept[TypeException] { elaborate(parse("fun(x: Int ->[1 | missing] Int) => x")) }
     intercept[TypeException] { elaborate(parse("1 |> case(missing, 1, 2)")) }
   }

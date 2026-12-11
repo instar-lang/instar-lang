@@ -123,30 +123,27 @@ class ParserTest extends FunSuite:
       intercept[ParserException] { parse(src) }
   }
 
-  test("parses stage joins") {
-    assertEquals(parse("lift[a | b](1)"), ELift(ENum(1), SVar("a") | SVar("b")))
-    assertEquals(parse("f[a | b]"), ESApp(EVar("f"), SVar("a") | SVar("b")))
-    assertEquals(parseType("Int@(a | b)"), TAt(TInt, SVar("a") | SVar("b")))
-    assertEquals(parse("x +@(a | b) y"), EBinOp("+", EVar("x"), EVar("y"), Some(SVar("a") | SVar("b"))))
-    assertEquals(parse("sfun[a, b, c: a | b <= c] => 1"),
-      ESLam("a", ESLam("b", ESLam("c", ENum(1), List(StageConstraint(SVar("a") | SVar("b"), SVar("c")))))))
+  test("parses joins in latent effects") {
+    assertEquals(parseType("Int ->[a | b] Int"), TFun(TInt, TInt, SVar("a") | SVar("b")))
+    assertEquals(parseType("forall[s] =>[s | 2] Int@s"),
+      TForallSt("s", TAt(TInt, SVar("s")), Nil, SVar("s") | Dyn))
   }
 
-  test("folds concrete stage joins and selects concrete stage cases") {
-    assertEquals(parseType("Int@(1 | 1)"), TAt(TInt, Sta))
-    assertEquals(parseType("Int@(1 | 2)"), TAt(TInt, Dyn))
-    assertEquals(parseType("Int@(2 | 1)"), TAt(TInt, Dyn))
-    assertEquals(parseType("Int@(2 | 2)"), TAt(TInt, Dyn))
-    assertEquals(parse("lift[case(1, a, b)](1)"), ELift(ENum(1), SVar("a")))
-    assertEquals(parse("lift[case(2, a, b)](1)"), ELift(ENum(1), SVar("b")))
-    assertEquals(parse("lift[case(1 | 2, 1, 1 | 2)](1)"), ELift(ENum(1), Dyn))
+  test("folds concrete joins and cases in latent effects") {
+    assertEquals(parseType("Int ->[1 | 2] Int"), TFun(TInt, TInt, Dyn))
+    assertEquals(parseType("Int ->[case(1, a, b)] Int"), TFun(TInt, TInt, SVar("a")))
+    assertEquals(parseType("Int ->[case(2, a, b)] Int"), TFun(TInt, TInt, SVar("b")))
   }
 
-  test("effect casts do not conflict with stage joins") {
-    assertEquals(parse("1 + 2 |> 1 | 2"),
-      EEffCast(EBinOp("+", ENum(1), ENum(2), None), Sta | Dyn))
-    assertEquals(parse("1 |> 1 |> 2"), EEffCast(EEffCast(ENum(1), Sta), Dyn))
-    assertEquals(parse("lift[case(s, 1, 2)](1)"), ELift(ENum(1), SCase(SVar("s"), Sta, Dyn)))
+  test("rejects compound stage positions") {
+    assertEquals(parse("1 |> 2"), EEffCast(ENum(1), Dyn))
+    intercept[ParserException] { parse("lift[1 | 2](1)") }
+    intercept[ParserException] { parse("lift[case(1, 2, 1)](1)") }
+    intercept[ParserException] { parseType("Int@(a | b)") }
+    intercept[ParserException] { parseType("Int@case(s, 1, 2)") }
+    intercept[ParserException] { parse("f[a | b]") }
+    intercept[ParserException] { parse("sfun[s: s | 1 <= 2] => 0") }
+    intercept[ParserException] { parseType("Int ->[case(s | 1, 1, 2)] Int") }
   }
 
   test("parses latent effects in complete types") {
@@ -161,10 +158,8 @@ class ParserTest extends FunSuite:
       TForallSt("a", TForallSt("b", TInt.at(SVar("b")), Nil, SVar("b"))))
   }
 
-  test("pretty printing round-trips effect casts and compound stages") {
-    val expr = parse("sfun[s] => fun(x: Int@s) => lift[(s | 2)](x) |> case(s, 1, 2)")
-    assertEquals(parse(instar.pretty.expr(expr)), expr)
-    val ty = parseType("forall[s] =>[case(s, 1, 2)] Int@s ->[s | 2] Int@(s | 2)")
+  test("pretty printing round-trips compound effects") {
+    val ty = parseType("forall[s] =>[case(s, 1, 2)] Int@s ->[s | 2] Int@2")
     val source = EAscribe(ENum(1), ty)
     assertEquals(parse(instar.pretty.expr(source)), source)
   }
