@@ -1,0 +1,78 @@
+type Expr =
+  Lit(Int)
+  | Var(Int)
+  | Add(Expr, Expr)
+  | Sub(Expr, Expr)
+  | Mul(Expr, Expr)
+  | IfZ(Expr, Expr, Expr)
+  | Let(Expr, Expr)
+  | Call(Int, Expr)
+in
+type List[A] = Nil | Cons(A, List[A]) in
+type Program = MkProgram(List[Expr], Int) in
+
+let lookup[$s0] =
+  letrec go (i: Int) (xs: List[$s0]): List[$s0] -> $s0 =
+    match xs with
+    | Cons(x, rest) => if i == 0 then x else go (i - 1) rest
+  in go
+in
+
+let eval[$s1] =
+  letrec go (e: Expr) (env: List[Int @ $s1]) (table: List[(Int @ $s1 -> Int @ $s1) @ $s1]):
+    List[Int @ $s1] -> List[(Int @ $s1 -> Int @ $s1) @ $s1] ->[$s1] Int @ $s1 =
+    match e with
+    | Lit(n) => lift[$s1](n)
+    | Var(i) => lookup[Int @ $s1] i env
+    | Add(a, b) => go a env table +@$s1 go b env table
+    | Sub(a, b) => go a env table -@$s1 go b env table
+    | Mul(a, b) => go a env table *@$s1 go b env table
+    | IfZ(c, y, n) =>
+      if@$s1 go c env table ==@$s1 lift[$s1](0)
+      then go y env table
+      else go n env table
+    | Let(rhs, rest) =>
+      let value = go rhs env table in
+      go rest (Cons[Int @ $s1](value, env)) table
+    | Call(fid, arg) =>
+      let callee = lookup[(Int @ $s1 -> Int @ $s1) @ $s1] fid table in
+      callee (go arg env table)@$s1
+  in go
+in
+
+let buildFunTable[$s2] (defs: List[Expr]): List[(Int @ $s2 -> Int @ $s2) @ $s2] =
+  let loop =
+    letrec go (remaining: List[Expr]) (previous: List[(Int @ $s2 -> Int @ $s2) @ $s2]):
+      List[(Int @ $s2 -> Int @ $s2) @ $s2] ->[$s2] List[(Int @ $s2 -> Int @ $s2) @ $s2] =
+      match remaining with
+      | Nil => previous
+      | Cons(body, rest) =>
+        let f =
+          letrec@$s2 self =
+            fun@$s2(x: Int @ $s2): Int @ $s2 =>
+              eval[$s2] body
+                (Cons[Int @ $s2](x, Nil[Int @ $s2]))
+                (Cons[(Int @ $s2 -> Int @ $s2) @ $s2](self, previous))
+          in self
+        in go rest (Cons[(Int @ $s2 -> Int @ $s2) @ $s2](f, previous))
+    in go
+  in loop defs (Nil[(Int @ $s2 -> Int @ $s2) @ $s2])
+in
+
+let evalProgram[$s3] (program: Program): (Int @ $s3 -> Int @ $s3) @ $s3 =
+  match program with
+  | MkProgram(defs, entry) =>
+    lookup[(Int @ $s3 -> Int @ $s3) @ $s3] entry (buildFunTable[$s3] defs)
+in
+
+let fibonacci =
+  MkProgram(Cons[Expr](IfZ(Var(0),
+                           Lit(0),
+                           IfZ(Sub(Var(0), Lit(1)),
+                               Lit(1),
+                               Add(Call(0, Sub(Var(0), Lit(1))),
+                                   Call(0, Sub(Var(0), Lit(2)))))),
+                       Nil[Expr]),
+            0)
+in
+evalProgram[2] fibonacci
