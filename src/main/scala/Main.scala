@@ -8,13 +8,13 @@ import scala.sys.process.Process
 import scala.sys.process.ProcessLogger
 
 import instar.codegen.CBackend
+import Config.Mode
 import instar.interp.eval
 import instar.interp.Store
 import instar.interp.Value
 import instar.interp.Value.*
 import instar.parser.parse
 import instar.typing.*
-import instar.typing.StageConstraints.*
 
 def main(args: Array[String]): Unit =
   parseArgs(args.toList)
@@ -38,11 +38,10 @@ private def runSource(source: String): (Value, Store) =
   val prog = parse(source)
   println(s"========Parsed Program=========")
   println(s"$prog")
-  val elaborated = elaborate(prog)
-  val tyProg = new TypeChecker(Config.Mode.Core).check(Ctx(), elaborated, elaborated.ty.get)
-  assert(Nil.implyStEq(tyProg.effect, elaborated.effect),
-    "core typing disagrees with the elaborated effect")
-  println(s"========Elaborated Program=========")
+  val tyProg = Config.mode match
+    case Mode.Elab => elaborate(prog)
+    case Mode.Core => typeCheck(prog)
+  println(if Config.mode == Mode.Core then "========Typed Core Program=========" else "========Elaborated Program=========")
   println(s"$tyProg")
   println(s"========Type Checking Result=========")
   println(s"${tyProg.ty}")
@@ -95,6 +94,9 @@ private def parseArgs(args: List[String]): Unit =
   def loop(rest: List[String]): Unit =
     rest match
       case Nil => ()
+      case "--core" :: tail =>
+        Config.mode = Mode.Core
+        loop(tail)
       case "--emit-c" :: tail =>
         Config.emitC = true
         loop(tail)
@@ -124,6 +126,6 @@ private def parseArgs(args: List[String]): Unit =
     case _ => invalid(usage)
 
 private val usage =
-  "Usage: Main [--emit-c] <source-file>\n" +
-    "   or: Main [--emit-c] --program <source>\n" +
-    "   or: Main [--emit-c] -e <source>"
+  "Usage: Main [--core] [--emit-c] <source-file>\n" +
+    "   or: Main [--core] [--emit-c] --program <source>\n" +
+    "   or: Main [--core] [--emit-c] -e <source>"

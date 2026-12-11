@@ -6,6 +6,7 @@ object Config:
   enum Mode:
     case Core, Elab
 
+  var mode: Mode = Mode.Elab
   var emitC: Boolean = false
   var sourceFile: Option[Path] = None
   var program: Option[String] = None
@@ -13,6 +14,7 @@ object Config:
   var inferStApp: Boolean = false
 
   def resetCliState(): Unit =
+    mode = Mode.Elab
     emitC = false
     sourceFile = None
     program = None
