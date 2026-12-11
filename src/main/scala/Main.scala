@@ -38,8 +38,8 @@ private def runSource(source: String): (Value, Store) =
   val prog = parse(source)
   println(s"========Parsed Program=========")
   println(s"$prog")
-  val elaborated = Elaboration.infer(prog)
-  val tyProg = new CoreTyping().check(elaborated, elaborated.ty.get)
+  val elaborated = elaborate(prog)
+  val tyProg = new TypeChecker(Config.Mode.Core).check(Ctx(), elaborated, elaborated.ty.get)
   assert(Nil.implyStEq(tyProg.effect, elaborated.effect),
     "core typing disagrees with the elaborated effect")
   println(s"========Elaborated Program=========")

@@ -13,7 +13,7 @@ import munit.FunSuite
 import instar.codegen.CBackend
 import instar.interp.eval
 import instar.parser.parse
-import instar.typing.Elaboration.infer
+import instar.typing.elaborate
 
 class ExternalTest extends FunSuite:
   private val testsDir = Path.of("tests")
@@ -59,7 +59,7 @@ class ExternalTest extends FunSuite:
     test(s"external file: ${path.getFileName}") {
       val src = Files.readString(path, StandardCharsets.UTF_8)
       val parsed = parse(src)
-      val typed = infer(parsed)
+      val typed = elaborate(parsed)
       val evaluated = eval(typed)
       val cSource = CBackend.compileResult(evaluated)
       val output = runCompiledC(cSource, path.getFileName.toString.stripSuffix(".instar"))

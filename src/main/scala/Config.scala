@@ -3,6 +3,9 @@ package instar
 import java.nio.file.Path
 
 object Config:
+  enum Mode:
+    case Core, Elab
+
   var emitC: Boolean = false
   var sourceFile: Option[Path] = None
   var program: Option[String] = None
