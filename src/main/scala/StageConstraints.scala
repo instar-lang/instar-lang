@@ -3,6 +3,7 @@ package instar.typing
 import instar.syntax.*
 import Stage.*
 import Type.*
+import Subst.subst
 
 object StageConstraints:
   type Assignment = Map[String, Int]
@@ -46,16 +47,16 @@ object StageConstraints:
           }
         case (TForallTy(leftTypeVar, a, ae), TForallTy(rightTypeVar, b, be)) =>
           val fresh = TVar(Counter.fresh)
-          constraints.implyTyEq(Subst.ty(a, leftTypeVar, fresh), Subst.ty(b, rightTypeVar, fresh)) && constraints.implyStEq(ae, be)
+          constraints.implyTyEq(a.subst(leftTypeVar -> fresh), b.subst(rightTypeVar -> fresh)) && constraints.implyStEq(ae, be)
         case (TExistsTy(leftTypeVar, a), TExistsTy(rightTypeVar, b)) =>
           val fresh = TVar(Counter.fresh)
-          constraints.implyTyEq(Subst.ty(a, leftTypeVar, fresh), Subst.ty(b, rightTypeVar, fresh))
+          constraints.implyTyEq(a.subst(leftTypeVar -> fresh), b.subst(rightTypeVar -> fresh))
         case (TForallSt(s1, a, ac, ae), TForallSt(s2, b, bc, be)) =>
           val fresh = Counter.fresh
-          val ac1 = Subst.constraints(ac, s1, SVar(fresh))
-          val bc1 = Subst.constraints(bc, s2, SVar(fresh))
+          val ac1 = ac.subst(s1 -> SVar(fresh))
+          val bc1 = bc.subst(s2 -> SVar(fresh))
           constraints.implyCsEq(ac1, bc1) &&
-            (constraints ++ ac1).implyTyEq(Subst.ty(a, s1, SVar(fresh)), Subst.ty(b, s2, SVar(fresh))) &&
+            (constraints ++ ac1).implyTyEq(a.subst(s1 -> SVar(fresh)), b.subst(s2 -> SVar(fresh))) &&
             (constraints ++ ac1).implyStEq(Stage.substitute(ae, s1, SVar(fresh)), Stage.substitute(be, s2, SVar(fresh)))
         case _ => false
 
