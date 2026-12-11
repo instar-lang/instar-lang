@@ -51,7 +51,7 @@ object WF:
     val st = ty.stage
     WF(ctx, st)
     ty.base match
-      case TInt | TBool | TUnit => ()
+      case TInt | TFloat | TBool | TUnit => ()
       case TFun(arg, ret, effect) =>
         WF(ctx, arg)
         WF(ctx, ret)
@@ -92,6 +92,7 @@ class TypeChecker(mode: Mode):
     expr match
       case EUnit => EUnit.withType(TUnit, Pure)
       case ENum(i) => ENum(i).withType(TInt)
+      case EFloat(d) => EFloat(d).withType(TFloat)
       case EBool(b) => EBool(b).withType(TBool)
       case EVar(x) =>
         assert(ctx.containsVar(x), s"unbound variable `$x`")
@@ -184,7 +185,13 @@ class TypeChecker(mode: Mode):
         stage.foreach(st => WF(ctx, st))
         val typed = infer(ctx, lhs)
         val st = stage.getOrElse(typed.ty.get.stage)
-        val (arg, ret) = inferBinOp(op, st)
+        val base = typed.ty.get.base
+        assert(base == TInt || base == TFloat, s"`$op` expects Int or Float operands, found $base")
+        val arg = base.at(st)
+        val ret = op match
+          case "+" | "-" | "*" | "/" => arg
+          case "<=" | ">=" | "<" | ">" | "==" | "!=" => TBool.at(st)
+          case _ => fail(s"unsupported binary operator `$op`")
         val left = mode match
           case Mode.Elab => coerce(ctx, typed, arg)
           case Mode.Core =>
@@ -198,7 +205,14 @@ class TypeChecker(mode: Mode):
         stage.foreach(st => WF(ctx, st))
         val typed = infer(ctx, operandExpr)
         val st = stage.getOrElse(typed.ty.get.stage)
-        val (arg, ret) = inferUnaryOp(op, st)
+        val (arg, ret) = op match
+          case "-" =>
+            val base = typed.ty.get.base
+            assert(base == TInt || base == TFloat, s"unary minus expects Int or Float, found $base")
+            val numeric = base.at(st)
+            (numeric, numeric)
+          case "toFloat" => (TInt.at(st), TFloat.at(st))
+          case _ => fail(s"unsupported unary operator `$op`")
         val operand = mode match
           case Mode.Elab => coerce(ctx, typed, arg)
           case Mode.Core =>
@@ -211,7 +225,7 @@ class TypeChecker(mode: Mode):
         WF(ctx, st)
         ctx.constraints.assertStLeq(ty.stage, st)
         val targetTy = ty.base match
-          case TInt | TBool | TUnit => ty.at(st)
+          case TInt | TFloat | TBool | TUnit => ty.at(st)
           case TFun(arg, ret, effect) =>
             ctx.constraints.assertStLeq(st, arg.stage)
             ctx.constraints.assertStLeq(st, ret.stage)
@@ -366,7 +380,7 @@ class TypeChecker(mode: Mode):
     val from = expr.ty.get
     if ctx.constraints.implyTyEq(from, expected) then expr.withType(expected)
     else (from.base, expected.base) match
-      case (TInt, TInt) | (TBool, TBool) | (TUnit, TUnit) =>
+      case (TInt, TInt) | (TFloat, TFloat) | (TBool, TBool) | (TUnit, TUnit) =>
         ctx.constraints.assertStLeq(from.stage, expected.stage)
         ELift(expr, expected.stage).withType(expected,
           expr.effect | (expected.stage ? (Pure, from.stage ? (CodeGen, Pure))))
@@ -414,6 +428,7 @@ object Subst:
     def ty(t: Type): Type = Subst.ty(t, from, to)
     val result = e match
       case EUnit => return EUnit
+      case e: EFloat => e.copy()
       case e: ENum => e.copy()
       case e: EBool => e.copy()
       case e: EVar => e.copy()
@@ -442,7 +457,7 @@ object Subst:
 
   def ty(tpe: Type, from: String, to: Stage): Type =
     tpe match
-      case TUnit | TInt | TBool => tpe
+      case TUnit | TInt | TFloat | TBool => tpe
       case TAt(t, st) => TAt(ty(t, from, to), Stage.substitute(st, from, to))
       case TFun(arg, ret, eff) => TFun(ty(arg, from, to), ty(ret, from, to), Stage.substitute(eff, from, to))
       case TRef(t) => TRef(ty(t, from, to))
@@ -458,19 +473,6 @@ def freshenStageBinder(lam: ESLam): ESLam =
   val fresh = Counter.fresh
   ESLam(fresh, Subst.expr(lam.body, lam.s, SVar(fresh)),
     Subst.constraints(lam.constraints, lam.s, SVar(fresh)))
-
-def inferBinOp(op: String, st: Stage): (Type, Type) =
-  op match
-    case "+" | "-" | "*" | "/" =>
-      (TInt.at(st), TInt.at(st))
-    case "<=" | ">=" | "<" | ">" | "==" | "!=" =>
-      (TInt.at(st), TBool.at(st))
-    case _ => fail(s"unsupported binary operator `$op`")
-
-def inferUnaryOp(op: String, st: Stage): (Type, Type) =
-  op match
-    case "-" => (TInt.at(st), TInt.at(st))
-    case _ => fail(s"unsupported unary operator `$op`")
 
 def fail(message: String): Nothing =
   throw TypeException(message)

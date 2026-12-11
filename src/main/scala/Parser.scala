@@ -694,10 +694,11 @@ private case class Parser(tokens: Vector[Token]):
 
   private def parseFloatConversion(): Expr =
     expect(Kind.ToFloat, "`toFloat`")
+    val stage = parseOptionalStageValue()
     expect(Kind.LParen, "`(`")
     val expr = parseExpr()
     expect(Kind.RParen, "`)`")
-    EUnaryOp("toFloat", expr, None)
+    EUnaryOp("toFloat", expr, stage)
 
   private def parseIsApp(): Expr =
     expect(Kind.IsApp, "`isApp`")

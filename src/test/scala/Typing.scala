@@ -257,6 +257,28 @@ class ElabTest extends FunSuite:
     assertEquals(run(s"run(($src)(3))"), Value.VNum(3))
   }
 
+  test("floating-point arithmetic and conversion") {
+    val src = "let x: Float = toFloat(3) in -x + 2.5 * 4.0 / 2.0 - 0.5"
+    val typed = elaborate(parse(src))
+    assertEquals(pretty.expr(typed), "let x = toFloat(3) in - x + 2.5 * 4.0 / 2.0 - 0.5")
+    assertEquals(typed.ty, Some(TFloat))
+    assertEquals(run(src), Value.VFloat(1.5))
+  }
+
+  test("staged floating-point arithmetic and comparison") {
+    val src = "toFloat(lift[2](3)) + 0.5 >= 3.0"
+    val typed = elaborate(parse(src))
+    assertEquals(pretty.expr(typed), "toFloat@2(lift[2](3)) +@2 lift[2](0.5) >=@2 lift[2](3.0)")
+    assertEquals(typed.ty, Some(TBool.at(Dyn)))
+    assertEquals(run(s"run($src)"), Value.VBool(true))
+  }
+
+  test("core checks explicitly staged floating-point operations") {
+    val typed = typeCheck(parse("run(-@2 toFloat@2(lift[2](3)))"))
+    assertEquals(typed.ty, Some(TFloat))
+    assertEquals(instar.interp.eval(typed)._1, Value.VFloat(-3.0))
+  }
+
   test("arithmetic operation") {
     {
       val src = "lift[2](1) + 2"
@@ -655,6 +677,13 @@ class ElabTest extends FunSuite:
   }
 
 class ElabNegativeTest extends FunSuite:
+  test("floating-point arithmetic requires matching operands and explicit numeric conversion") {
+    intercept[TypeException] { elaborate(parse("1.5 + 2")) }
+    intercept[TypeException] { elaborate(parse("1 < 2.5")) }
+    intercept[TypeException] { elaborate(parse("toFloat(1.5)")) }
+    intercept[TypeException] { elaborate(parse("-true")) }
+  }
+
   test("arithmetic cannot promote its inferred left operand") {
     intercept[TypeException] { elaborate(parse("1 + lift[2](2)")) }
     intercept[TypeException] {

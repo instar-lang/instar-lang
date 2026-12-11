@@ -32,7 +32,7 @@ object StageConstraints:
     def implyTyEq(left: Type, right: Type): Boolean =
       if !constraints.implyStEq(left.stage, right.stage) then false
       else (left.base, right.base) match
-        case (TUnit, TUnit) | (TInt, TInt) | (TBool, TBool) => true
+        case (TUnit, TUnit) | (TInt, TInt) | (TFloat, TFloat) | (TBool, TBool) => true
         case (TFun(la, lb, le), TFun(ra, rb, re)) =>
           constraints.implyTyEq(la, ra) && constraints.implyTyEq(lb, rb) && constraints.implyStEq(le, re)
         case (TRef(a), TRef(b)) => constraints.implyTyEq(a, b)
