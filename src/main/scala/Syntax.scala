@@ -28,12 +28,6 @@ object Stage:
     case SJoin(a, b) => variables(a) ++ variables(b)
     case SCase(c, a, b) => variables(c) ++ variables(a) ++ variables(b)
 
-  def substitute(stage: Stage, from: String, to: Stage): Stage = stage match
-    case SVar(name) if name == from => to
-    case SJoin(a, b) => join(substitute(a, from, to), substitute(b, from, to))
-    case SCase(c, a, b) => scase(substitute(c, from, to), substitute(a, from, to), substitute(b, from, to))
-    case other => other
-
 case class StageConstraint(lower: Stage, upper: Stage)
 
 enum Type:

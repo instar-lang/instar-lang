@@ -66,8 +66,8 @@ object StageConstraints:
           val ac1 = ac.subst(s1 -> SVar(fresh))
           val bc1 = bc.subst(s2 -> SVar(fresh))
           val inner = constraints ++ ac1
-          val leftEffect = Stage.substitute(ae, s1, SVar(fresh))
-          val rightEffect = Stage.substitute(be, s2, SVar(fresh))
+          val leftEffect = ae.subst(s1 -> SVar(fresh))
+          val rightEffect = be.subst(s2 -> SVar(fresh))
           (constraints |= (ac1 === bc1)) &&
             (inner |= (a.subst(s1 -> SVar(fresh)) === b.subst(s2 -> SVar(fresh)))) &&
             (inner |= (leftEffect === rightEffect))

@@ -48,17 +48,24 @@ case class Ctx(
   def apply(x: String): Type = env(x)
 
 object Subst:
+  extension (st: Stage)
+    def subst(binding: (String, Stage)): Stage =
+      val (from, to) = binding
+      st match
+        case SVar(name) if name == from => to
+        case SJoin(a, b) => a.subst(binding) | b.subst(binding)
+        case SCase(c, a, b) => c.subst(binding) ? (a.subst(binding), b.subst(binding))
+        case other => other
+
   extension (constraints: List[StageConstraint])
     def subst(binding: (String, Stage)): List[StageConstraint] =
-      val (from, to) = binding
-      def substStage(st: Stage): Stage = Stage.substitute(st, from, to)
-      constraints.map(c => StageConstraint(substStage(c.lower), substStage(c.upper)))
+      constraints.map(c => StageConstraint(c.lower.subst(binding), c.upper.subst(binding)))
 
   extension (e: Expr)
     def subst(binding: (String, Stage | Type)): Expr =
       val (from, to) = binding
       def stage(st: Stage): Stage = to match
-        case target: Stage => Stage.substitute(st, from, target)
+        case target: Stage => st.subst(from -> target)
         case _: Type => st
       def expr(t: Expr): Expr = t.subst(binding)
       def ty(t: Type): Type = t.subst(binding)
@@ -131,7 +138,7 @@ object Subst:
       val (from, to) = binding
 
       def substStage(st: Stage): Stage = to match
-        case target: Stage => Stage.substitute(st, from, target)
+        case target: Stage => st.subst(from -> target)
         case _: Type => st
 
       def underTypeBinder(name: String, body: Type): (String, Type) = to match
@@ -171,7 +178,7 @@ object Subst:
             if freshen then
               val fresh = Counter.fresh
               val st = SVar(fresh)
-              (fresh, body.subst(s -> st), cs.subst(s -> st), Stage.substitute(effect, s, st))
+              (fresh, body.subst(s -> st), cs.subst(s -> st), effect.subst(s -> st))
             else (s, body, cs, effect)
           val resultCs = to match
             case st: Stage => scopedCs.subst(from -> st)
@@ -223,7 +230,7 @@ object WF:
           val fresh = Counter.fresh
           val inner = ctx + (fresh, constraints.subst(s -> SVar(fresh)))
           WF(inner, body.subst(s -> SVar(fresh)))
-          WF(inner, Stage.substitute(effect, s, SVar(fresh)), true)
+          WF(inner, effect.subst(s -> SVar(fresh)), true)
         else
           val inner = ctx + (s, constraints)
           WF(inner, body)
@@ -279,8 +286,8 @@ class TypeChecker(mode: Mode):
         val cs = targetCs.subst(t -> stage)
         val inner = ctx + (f -> from) + (fresh, cs)
         assert(inner.constraints |= constraints.subst(s -> stage))
-        val sourceEffect = Stage.substitute(effect, s, stage)
-        val expectedEffect = Stage.substitute(targetEffect, t, stage)
+        val sourceEffect = effect.subst(s -> stage)
+        val expectedEffect = targetEffect.subst(t -> stage)
         val call = ESApp(EVar(f).withType(from), stage).withType(body.subst(s -> stage), sourceEffect)
         val converted = coerce(inner, call, target.subst(t -> stage))
         assert(inner.constraints |= (converted.effect <= expectedEffect))
@@ -333,7 +340,7 @@ class TypeChecker(mode: Mode):
           case TForallSt(s, body, constraints, effect) =>
             assert(ctx.constraints |= constraints.subst(s -> st))
             ESApp(typed, st).withType(body.subst(s -> st),
-              typed.effect | Stage.substitute(effect, s, st))
+              typed.effect | effect.subst(s -> st))
           case other => fail(s"expected a stage-polymorphic type, found $other")
       case ERun(e) =>
         val typed = infer(Ctx(), e)
@@ -492,7 +499,7 @@ class TypeChecker(mode: Mode):
                 assert(ctx.constraints |= (constraints === cs), "recursive stage constraints do not match its annotation")
                 val inner = recursive + (s, constraints)
                 val ret = target.subst(t -> SVar(s))
-                val latent = Stage.substitute(effect, t, SVar(s))
+                val latent = effect.subst(t -> SVar(s))
                 val typed = check(inner, body, ret)
                 assert(inner.constraints |= (typed.effect <= latent))
                 ESLam(s, typed.withType(ret, latent), constraints).withType(ty)
@@ -521,7 +528,7 @@ class TypeChecker(mode: Mode):
                 assert(ctx.constraints |= (effect <= bound))
                 TFun(arg, ret, bound).at(actual.stage)
               case (TForallSt(s, result, cs, effect), TForallSt(t, _, _, bound)) =>
-                val bodyBound = Stage.substitute(bound, t, SVar(s))
+                val bodyBound = bound.subst(t -> SVar(s))
                 assert((ctx.constraints ++ cs) |= (effect <= bodyBound))
                 TForallSt(s, result, cs, bodyBound).at(actual.stage)
               case _ => actual
