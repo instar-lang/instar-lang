@@ -80,7 +80,7 @@ class TypingTest extends FunSuite:
 
     assert(Nil.implyTyEq(typed.ty.get, TInt.at()))
     assertEquals(pretty.expr(typed),
-      "let inc (x: Int): Int = x +@1 1 in inc 41@1")
+      "let inc (x: Int): Int = x + 1 in inc 41")
   }
 
   test("ascription fills in the lambda result type") {
@@ -107,7 +107,7 @@ class TypingTest extends FunSuite:
     val typed = infer(parse(src))
     assert(Nil.implyTyEq(typed.ty.get, TInt.at()))
     assertEquals(pretty.expr(typed),
-      "letrec@1 fact (n: Int): Int = (if@1 n <=@1 1 then 1 else n *@1 fact (n -@1 1)@1) |> 1 in fact 5@1")
+      "letrec fact (n: Int): Int = (if n <= 1 then 1 else n * fact (n - 1)) |> 1 in fact 5")
   }
 
   test("infer handles fix with an explicitly annotated recursive binder") {
@@ -117,7 +117,7 @@ class TypingTest extends FunSuite:
     val typed = infer(parse(src))
     assert(Nil.implyTyEq(typed.ty.get, TFun(TInt, TInt).at()))
     assertEquals(pretty.expr(typed),
-      "letrec@1 fib (n: Int): Int = (if@1 n <=@1 1 then 1 else n *@1 fib (n -@1 1)@1) |> 1 in fib")
+      "letrec fib (n: Int): Int = (if n <= 1 then 1 else n * fib (n - 1)) |> 1 in fib")
   }
 
   test("ascription treats forall stage binders up to alpha-renaming") {
@@ -210,7 +210,7 @@ class ElabTest extends FunSuite:
     val typed = infer(parse("lift[2](fun(x: Int@2) => x)"))
     assert(Nil.implyTyEq(typed.ty.get, TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
     assertEquals(pretty.expr(typed),
-      "let $s0 (x: Int @ 2): Int @ 2 = x in fun@2($s1: Int @ 2): Int @ 2 => $s0 $s1@1")
+      "let $s0 (x: Int @ 2): Int @ 2 = x in fun@2($s1: Int @ 2): Int @ 2 => $s0 $s1")
     assertEquals(run("run(lift[2](fun(x: Int@2) => x))(3)"), Value.VNum(3))
   }
 
@@ -220,7 +220,7 @@ class ElabTest extends FunSuite:
     assert(Nil.implyTyEq(typed.ty.get,
       TForallSt("a", TFun(TInt.at(Dyn), TInt.at(Dyn)).at(SVar("a")), Nil, SVar("a"))))
     assertEquals(pretty.expr(typed),
-      "sfun[a] => let $s0 (x: Int @ 2): Int @ 2 = x in fun@a($s1: Int @ 2): Int @ 2 => $s0 $s1@1")
+      "sfun[a] => let $s0 (x: Int @ 2): Int @ 2 = x in fun@a($s1: Int @ 2): Int @ 2 => $s0 $s1")
     assertEquals(run(s"run(($src)[1](3))"), Value.VNum(3))
     assertEquals(run(s"run(($src)[2])(3)"), Value.VNum(3))
   }
@@ -256,8 +256,8 @@ class ElabTest extends FunSuite:
     val typed = infer(parse(src))
     assert(Nil.implyTyEq(typed.ty.get, TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
     assertEquals(pretty.expr(typed),
-      "if@1 true then let $s2 (x: Int @ 2): Int @ 2 = x in fun@2($s3: Int @ 2): Int @ 2 => $s2 $s3@1 else let " +
-      "$s0 (x: Int @ 2): Int @ 2 = x in fun@2($s1: Int @ 2): Int @ 2 => $s0 $s1@1")
+      "if true then let $s2 (x: Int @ 2): Int @ 2 = x in fun@2($s3: Int @ 2): Int @ 2 => $s2 $s3 else let " +
+      "$s0 (x: Int @ 2): Int @ 2 = x in fun@2($s1: Int @ 2): Int @ 2 => $s0 $s1")
     assertEquals(run(s"run(($src)(3))"), Value.VNum(3))
   }
 
@@ -285,7 +285,7 @@ class ElabTest extends FunSuite:
       val typed = infer(parse(src))
       assertEquals(pretty.expr(typed),
         "let add[s] (x: Int @ s) (y: Int): Int ->[((1 | (1 | case((s | 1), 1, 2))) | (s | 1))] Int @ s = x +@(s |" +
-        " 1) lift[(s | 1)](y) in add[1] 2@1 3@1")
+        " 1) lift[(s | 1)](y) in add[1] 2 3")
       assertEquals(run(src), Value.VNum(5))
     }
 
@@ -294,7 +294,7 @@ class ElabTest extends FunSuite:
       val typed = infer(parse(src))
       assertEquals(pretty.expr(typed),
         "(let add[s] (x: Int @ s) (y: Int): Int ->[((1 | (1 | case((s | 1), 1, 2))) | (s | 1))] Int @ s = x +@(s " +
-        "| 1) lift[(s | 1)](y) in fun(unit: Unit): Int @ 2 => add[2] (lift[2](2))@1 3@1) (())@1")
+        "| 1) lift[(s | 1)](y) in fun(unit: Unit): Int @ 2 => add[2] (lift[2](2)) 3) (())")
       assertEquals(run(s"run($src)"), Value.VNum(5))
     }
 
@@ -303,7 +303,7 @@ class ElabTest extends FunSuite:
       val inferred = infer(parse(expr))
       assertEquals(pretty.expr(inferred),
         "(let add[s] (x: Int @ s) (y: Int @ s): Int @ s ->[(1 | (s | s))] Int @ s = x +@(s | s) y in fun(unit: " +
-        "Unit): Int @ 2 => add[2] (lift[2](2))@1 (lift[2](3))@1) (())@1")
+        "Unit): Int @ 2 => add[2] (lift[2](2)) (lift[2](3))) (())")
       assert(Nil.implyTyEq(inferred.ty.get, TInt.at(Dyn)))
     }
 
@@ -330,7 +330,7 @@ class ElabTest extends FunSuite:
       assert(Nil.implyTyEq(typed.ty.get, TInt.at()))
     assertEquals(pretty.expr(typed),
       "let add[a, b: a <= b] (x: Int @ a) (y: Int @ b): Int @ b ->[(((1 | case((a | b), 1, case(a, 2, 1))) | 1)" +
-      " | (a | b))] Int @ b = lift[(a | b)](x) +@(a | b) y in add[1, 1] 2@1 3@1")
+      " | (a | b))] Int @ b = lift[(a | b)](x) +@(a | b) y in add[1, 1] 2 3")
       assertEquals(run(src), Value.VNum(5))
     }
 
@@ -340,8 +340,8 @@ class ElabTest extends FunSuite:
       assert(Nil.implyTyEq(typed.ty.get, TInt.at(Dyn)))
     assertEquals(pretty.expr(typed),
       "(let add[a, b: a <= b] (x: Int @ a) (y: Int @ b): Int @ b ->[(((1 | case((a | b), 1, case(a, 2, 1))) | " +
-      "1) | (a | b))] Int @ b = lift[(a | b)](x) +@(a | b) y in fun(unit: Unit): Int @ 2 => add[1, 2] 2@1 " +
-      "(lift[2](3))@1) (())@1")
+      "1) | (a | b))] Int @ b = lift[(a | b)](x) +@(a | b) y in fun(unit: Unit): Int @ 2 => add[1, 2] 2 " +
+      "(lift[2](3))) (())")
       assertEquals(run(s"run($src)"), Value.VNum(5))
     }
 
@@ -352,7 +352,7 @@ class ElabTest extends FunSuite:
     assertEquals(pretty.expr(typed),
       "(let add[a, b: b <= a] (x: Int @ a) (y: Int @ b): Int @ b ->[((1 | (1 | case((a | b), 1, case(b, 2, " +
       "1)))) | (a | b))] Int @ a = x +@(a | b) lift[(a | b)](y) in fun(unit: Unit): Int @ 2 => add[2, 1] " +
-      "(lift[2](2))@1 3@1) (())@1")
+      "(lift[2](2)) 3) (())")
       assertEquals(run(s"run($src)"), Value.VNum(5))
     }
 
@@ -363,7 +363,7 @@ class ElabTest extends FunSuite:
     assertEquals(pretty.expr(typed),
       "(let add[a, b: a <= b] (x: Int @ a) (y: Int @ b): Int @ b ->[(((1 | case((a | b), 1, case(a, 2, 1))) | " +
       "1) | (a | b))] Int @ b = lift[(a | b)](x) +@(a | b) y in fun(unit: Unit): Int @ 2 => add[2, 2] " +
-      "(lift[2](2))@1 (lift[2](3))@1) (())@1")
+      "(lift[2](2)) (lift[2](3))) (())")
       assertEquals(run(s"run($src)"), Value.VNum(5))
     }
   }
@@ -374,7 +374,7 @@ class ElabTest extends FunSuite:
       val typed = infer(parse(src))
       assert(Nil.implyTyEq(typed.ty.get, TInt.at(Dyn)))
     assertEquals(pretty.expr(typed),
-      "if@1 true then lift[2](1) else lift[2](2)")
+      "if true then lift[2](1) else lift[2](2)")
       assertEquals(run(s"run($src)"), Value.VNum(1))
     }
 
@@ -383,7 +383,7 @@ class ElabTest extends FunSuite:
       val typed = infer(parse(src))
       assert(Nil.implyTyEq(typed.ty.get, TInt.at(Dyn)))
     assertEquals(pretty.expr(typed),
-      "if@1 false then lift[2](1) else lift[2](2)")
+      "if false then lift[2](1) else lift[2](2)")
       assertEquals(run(s"run($src)"), Value.VNum(2))
     }
 
@@ -401,7 +401,7 @@ class ElabTest extends FunSuite:
       val typed = infer(parse(src))
       assertEquals(pretty.expr(typed),
       "let choose[s] (b: Bool @ s): Int @ ((s | 1) | 1) = if@s b then lift[((s | 1) | 1)](1) else lift[((s | 1)" +
-      " | 1)](2) in choose[1] true@1")
+      " | 1)](2) in choose[1] true")
       assertEquals(run(src), Value.VNum(1))
     }
 
@@ -410,7 +410,7 @@ class ElabTest extends FunSuite:
       val typed = infer(parse(src))
       assertEquals(pretty.expr(typed),
         "(let choose[s] (b: Bool @ s): Int @ ((s | 1) | 1) = if@s b then lift[((s | 1) | 1)](1) else lift[((s | " +
-        "1) | 1)](2) in fun(unit: Unit): Int @ 2 => choose[2] (lift[2](true))@1) (())@1")
+        "1) | 1)](2) in fun(unit: Unit): Int @ 2 => choose[2] (lift[2](true))) (())")
       assertEquals(run(s"run($src)"), Value.VNum(1))
     }
 
@@ -434,7 +434,7 @@ class ElabTest extends FunSuite:
       "let choose[a, b, c: b <= a, c <= a] (p: Bool @ a) (x: Int @ b) (y: Int @ c): Int @ b -> Int @ c ->[(((1 " +
       "| (1 | case(((a | b) | c), 1, case(b, 2, 1)))) | (1 | case(((a | b) | c), 1, case(c, 2, 1)))) | a)] Int " +
       "@ ((a | b) | c) = if@a p then lift[((a | b) | c)](x) else lift[((a | b) | c)](y) in choose[1, 1, 1] " +
-      "false@1 3@1 4@1")
+      "false 3 4")
       assertEquals(run(src), Value.VNum(4))
     }
 
@@ -445,7 +445,7 @@ class ElabTest extends FunSuite:
     assertEquals(pretty.expr(typed),
       "(let choose[a, b, c: a <= c, b <= c] (p: Bool @ a) (x: Int @ b) (y: Int @ c): Int @ b -> Int @ c ->[(((1" +
       " | (1 | case(((a | b) | c), 1, case(b, 2, 1)))) | 1) | a)] Int @ ((a | b) | c) = if@a p then lift[((a | " +
-      "b) | c)](x) else y in fun(unit: Unit): Int @ 2 => choose[1, 1, 2] false@1 3@1 (lift[2](4))@1) (())@1")
+      "b) | c)](x) else y in fun(unit: Unit): Int @ 2 => choose[1, 1, 2] false 3 (lift[2](4))) (())")
       assertEquals(run(s"run($src)"), Value.VNum(4))
     }
 
@@ -456,7 +456,7 @@ class ElabTest extends FunSuite:
     assertEquals(pretty.expr(typed),
       "(let choose[a, b, c: a <= b, c <= b] (p: Bool @ a) (x: Int @ b) (y: Int @ c): Int @ b -> Int @ c ->[((1 " +
       "| (1 | case(b, 1, case(c, 2, 1)))) | a)] Int @ b = if@a p then x else lift[b](y) in fun(unit: Unit): Int" +
-      " @ 2 => choose[1, 2, 1] false@1 (lift[2](3))@1 4@1) (())@1")
+      " @ 2 => choose[1, 2, 1] false (lift[2](3)) 4) (())")
       assertEquals(run(s"run($src)"), Value.VNum(4))
     }
 
@@ -467,7 +467,7 @@ class ElabTest extends FunSuite:
     assertEquals(pretty.expr(typed),
       "(let choose[a, b, c: a <= b, c <= b] (p: Bool @ a) (x: Int @ b) (y: Int @ c): Int @ b -> Int @ c ->[((1 " +
       "| (1 | case(b, 1, case(c, 2, 1)))) | a)] Int @ b = if@a p then x else lift[b](y) in fun(unit: Unit): Int" +
-      " @ 2 => choose[1, 2, 2] false@1 (lift[2](3))@1 (lift[2](4))@1) (())@1")
+      " @ 2 => choose[1, 2, 2] false (lift[2](3)) (lift[2](4))) (())")
       assertEquals(run(s"run($src)"), Value.VNum(4))
     }
 
@@ -479,7 +479,7 @@ class ElabTest extends FunSuite:
       "(let choose[a, b, c: b <= a, c <= a] (p: Bool @ a) (x: Int @ b) (y: Int @ c): Int @ b -> Int @ c ->[(((1" +
       " | (1 | case(((a | b) | c), 1, case(b, 2, 1)))) | (1 | case(((a | b) | c), 1, case(c, 2, 1)))) | a)] Int" +
       " @ ((a | b) | c) = if@a p then lift[((a | b) | c)](x) else lift[((a | b) | c)](y) in fun(unit: Unit): " +
-      "Int @ 2 => choose[2, 1, 1] (lift[2](false))@1 3@1 4@1) (())@1")
+      "Int @ 2 => choose[2, 1, 1] (lift[2](false)) 3 4) (())")
       assertEquals(run(s"run($src)"), Value.VNum(4))
     }
 
@@ -491,7 +491,7 @@ class ElabTest extends FunSuite:
       "(let choose[a, b, c: b <= a, c <= a] (p: Bool @ a) (x: Int @ b) (y: Int @ c): Int @ b -> Int @ c ->[(((1" +
       " | (1 | case(((a | b) | c), 1, case(b, 2, 1)))) | (1 | case(((a | b) | c), 1, case(c, 2, 1)))) | a)] Int" +
       " @ ((a | b) | c) = if@a p then lift[((a | b) | c)](x) else lift[((a | b) | c)](y) in fun(unit: Unit): " +
-      "Int @ 2 => choose[2, 1, 2] (lift[2](false))@1 3@1 (lift[2](4))@1) (())@1")
+      "Int @ 2 => choose[2, 1, 2] (lift[2](false)) 3 (lift[2](4))) (())")
       assertEquals(run(s"run($src)"), Value.VNum(4))
     }
 
@@ -503,7 +503,7 @@ class ElabTest extends FunSuite:
       "(let choose[a, b, c: b <= a, c <= a] (p: Bool @ a) (x: Int @ b) (y: Int @ c): Int @ b -> Int @ c ->[(((1" +
       " | (1 | case(((a | b) | c), 1, case(b, 2, 1)))) | (1 | case(((a | b) | c), 1, case(c, 2, 1)))) | a)] Int" +
       " @ ((a | b) | c) = if@a p then lift[((a | b) | c)](x) else lift[((a | b) | c)](y) in fun(unit: Unit): " +
-      "Int @ 2 => choose[2, 2, 1] (lift[2](false))@1 (lift[2](3))@1 4@1) (())@1")
+      "Int @ 2 => choose[2, 2, 1] (lift[2](false)) (lift[2](3)) 4) (())")
       assertEquals(run(s"run($src)"), Value.VNum(4))
     }
 
@@ -515,7 +515,7 @@ class ElabTest extends FunSuite:
       "(let choose[a, b, c: b <= a, c <= a] (p: Bool @ a) (x: Int @ b) (y: Int @ c): Int @ b -> Int @ c ->[(((1" +
       " | (1 | case(((a | b) | c), 1, case(b, 2, 1)))) | (1 | case(((a | b) | c), 1, case(c, 2, 1)))) | a)] Int" +
       " @ ((a | b) | c) = if@a p then lift[((a | b) | c)](x) else lift[((a | b) | c)](y) in fun(unit: Unit): " +
-      "Int @ 2 => choose[2, 2, 2] (lift[2](false))@1 (lift[2](3))@1 (lift[2](4))@1) (())@1")
+      "Int @ 2 => choose[2, 2, 2] (lift[2](false)) (lift[2](3)) (lift[2](4))) (())")
       assertEquals(run(s"run($src)"), Value.VNum(4))
     }
 
@@ -551,14 +551,14 @@ class ElabTest extends FunSuite:
       val src = "sfun[a, b: a <= b, b <= a] => fun(x: Int@a) => fun(y: Int@b) => if true then x else y"
       assertEquals(pretty.expr(infer(parse(src))),
         "sfun[a] => sfun[b: a <= b, b <= a] => fun(x: Int @ a): Int @ b -> Int @ a => fun(y: Int @ b): Int @ a =>" +
-        " if@1 true then x else y")
+        " if true then x else y")
       assertEquals(run(s"($src)[1, 1](2)(3)"), Value.VNum(2))
     }
     {
       val src = "sfun[a, b: a <= b, b <= a] => fun(x: Int@a) => fun(y: Int@b) => if false then y else x"
       assertEquals(pretty.expr(infer(parse(src))),
         "sfun[a] => sfun[b: a <= b, b <= a] => fun(x: Int @ a): Int @ b -> Int @ b => fun(y: Int @ b): Int @ b =>" +
-        " if@1 false then y else x")
+        " if false then y else x")
       assertEquals(run(s"run(($src)[2, 2](2)(3))"), Value.VNum(2))
     }
     {
@@ -574,7 +574,7 @@ class ElabTest extends FunSuite:
     val src = "let promote[a, b: a <= b](x: Int@a) = lift[b](x) in promote[1, 1](3)"
     val typed = infer(parse(src))
     assertEquals(pretty.expr(typed),
-      "let promote[a, b: a <= b] (x: Int @ a): Int @ b = lift[b](x) in promote[1, 1] 3@1")
+      "let promote[a, b: a <= b] (x: Int @ a): Int @ b = lift[b](x) in promote[1, 1] 3")
     assertEquals(run(src), Value.VNum(3))
   }
 
@@ -583,7 +583,7 @@ class ElabTest extends FunSuite:
     val typed = infer(parse(src))
     assertEquals(pretty.expr(typed),
       "(let promote[a, b: a <= b] (x: Int @ a): Int @ b = lift[b](x) in fun(unit: Unit): Int @ 2 => promote[1, " +
-      "2] 3@1) (())@1")
+      "2] 3) (())")
     assertEquals(run(s"run($src)"), Value.VNum(3))
   }
 
@@ -592,7 +592,7 @@ class ElabTest extends FunSuite:
     val typed = infer(parse(src))
     assertEquals(pretty.expr(typed),
       "(let promote[a, b: a <= b] (x: Int @ a): Int @ b = lift[b](x) in fun(unit: Unit): Int @ 2 => promote[2, " +
-      "2] (lift[2](3))@1) (())@1")
+      "2] (lift[2](3))) (())")
     assertEquals(run(s"run($src)"), Value.VNum(3))
   }
 
@@ -630,8 +630,8 @@ class ElabTest extends FunSuite:
     val src = "let id[s](x: Int@s) = x in let use[a, b: a <= b](x: Int@b) = id[b](x) in use[1, 1](3)"
     val typed = infer(parse(src))
     assertEquals(pretty.expr(typed),
-      "let id[s] (x: Int @ s): Int @ s = x in let use[a, b: a <= b] (x: Int @ b): Int @ b = id[b] x@1 in use[1," +
-      " 1] 3@1")
+      "let id[s] (x: Int @ s): Int @ s = x in let use[a, b: a <= b] (x: Int @ b): Int @ b = id[b] x in use[1," +
+      " 1] 3")
     assertEquals(run(src), Value.VNum(3))
   }
 
@@ -639,8 +639,8 @@ class ElabTest extends FunSuite:
     val src = "(let id[s](x: Int@s) = x in let use[a, b: a <= b](x: Int@b) = id[b](x) in fun(unit: Unit) => use[1, 2](3))(())"
     val typed = infer(parse(src))
     assertEquals(pretty.expr(typed),
-      "(let id[s] (x: Int @ s): Int @ s = x in let use[a, b: a <= b] (x: Int @ b): Int @ b = id[b] x@1 in " +
-      "fun(unit: Unit): Int @ 2 => use[1, 2] (lift[2](3))@1) (())@1")
+      "(let id[s] (x: Int @ s): Int @ s = x in let use[a, b: a <= b] (x: Int @ b): Int @ b = id[b] x in " +
+      "fun(unit: Unit): Int @ 2 => use[1, 2] (lift[2](3))) (())")
     assertEquals(run(s"run($src)"), Value.VNum(3))
   }
 
@@ -677,7 +677,7 @@ class ElabTest extends FunSuite:
       val src = "!@1(ref@1(lift[2](1)))"
       val typed = infer(parse(src))
       assert(Nil.implyTyEq(typed.ty.get, TInt.at(Dyn)))
-      assertEquals(pretty.expr(typed), "!@1 ref@1(lift[2](1))")
+      assertEquals(pretty.expr(typed), "! ref(lift[2](1))")
       assertEquals(run(s"run($src)"), Value.VNum(1))
     }
     {
@@ -709,7 +709,7 @@ class ElabTest extends FunSuite:
     val typed = infer(parse(src))
     assertEquals(pretty.expr(typed),
       "(let use[s] = let cell = ref@s(lift[s](1)) in let ignored = cell :=@s lift[s](2) in !@s cell in " +
-      "fun(unit: Unit): Int @ 2 => use[2]) (())@1")
+      "fun(unit: Unit): Int @ 2 => use[2]) (())")
     assertEquals(run(s"run($src)"), Value.VNum(2))
   }
 
@@ -718,13 +718,13 @@ class ElabTest extends FunSuite:
     val expected = TFun(TInt, TInt.at(Dyn), Dyn)
     val typed = infer(parse(s"(($src): Int ->[2] Code[Int])"))
     assertEquals(pretty.expr(typed),
-      "let $s0 (x: Int @ 2): Int = 7 in lift[1](fun($s1: Int): Int @ 2 => lift[2]($s0 (lift[2]($s1))@1) |> 2)")
+      "let $s0 (x: Int @ 2): Int = 7 in lift[1](fun($s1: Int): Int @ 2 => lift[2]($s0 (lift[2]($s1))) |> 2)")
     assert(Nil.implyTyEq(typed.ty.get, expected.at()))
     assertEquals(instar.interp.eval(ERun(EApp(typed, ENum(3), Some(Sta))))._1,
       Value.VNum(7))
     val lifted = infer(parse(s"(($src): Code[Int -> Int])"))
     assertEquals(pretty.expr(lifted),
-      "let $s0 (x: Int @ 2): Int = 7 in fun@2($s1: Int @ 2): Int @ 2 => lift[2]($s0 $s1@1) |> 2")
+      "let $s0 (x: Int @ 2): Int = 7 in fun@2($s1: Int @ 2): Int @ 2 => lift[2]($s0 $s1) |> 2")
     assertEquals(instar.interp.eval(ERun(EApp(lifted, ELift(ENum(3), Dyn), Some(Dyn))))._1,
       Value.VNum(7))
   }
@@ -735,13 +735,13 @@ class ElabTest extends FunSuite:
       let g: Int ->[2] Code[Int] = fun(y: Code[Int]): Int => 2 in g
     """
     assertEquals(pretty.expr(infer(parse(src))),
-      "let f = let $s0 (x: Int @ 2): Int = 1 in lift[1](fun($s1: Int): Int @ 2 => lift[2]($s0 (lift[2]($s1))@1)" +
+      "let f = let $s0 (x: Int @ 2): Int = 1 in lift[1](fun($s1: Int): Int @ 2 => lift[2]($s0 (lift[2]($s1)))" +
       " |> 2) in let g = let $s2 (y: Int @ 2): Int = 2 in lift[1](fun($s3: Int): Int @ 2 => lift[2]($s2 " +
-      "(lift[2]($s3))@1) |> 2) in g")
+      "(lift[2]($s3))) |> 2) in g")
     assertEquals(pretty.expr(infer(parse(src))),
-      "let f = let $s0 (x: Int @ 2): Int = 1 in lift[1](fun($s1: Int): Int @ 2 => lift[2]($s0 (lift[2]($s1))@1)" +
+      "let f = let $s0 (x: Int @ 2): Int = 1 in lift[1](fun($s1: Int): Int @ 2 => lift[2]($s0 (lift[2]($s1)))" +
       " |> 2) in let g = let $s2 (y: Int @ 2): Int = 2 in lift[1](fun($s3: Int): Int @ 2 => lift[2]($s2 " +
-      "(lift[2]($s3))@1) |> 2) in g")
+      "(lift[2]($s3))) |> 2) in g")
   }
 
   test("function coercions evaluate their source once before calls") {
@@ -753,10 +753,10 @@ class ElabTest extends FunSuite:
       (fun(first: Code[Int]) => (fun(second: Code[Int]) => lift[2](!cell))(f(2)))(f(1))
     """
     assertEquals(pretty.expr(infer(parse(src))),
-      "let cell = ref@1(0) in let make (u: Unit): Int -> Int = let ignored = cell :=@1 !@1 cell +@1 1 in fun(x:" +
-      " Int): Int => x in let f = let $s0 = make (())@1 in lift[1](fun($s1: Int): Int @ 2 => lift[2]($s0 $s1@1)" +
-      " |> 2) in (fun(first: Int @ 2): Int @ 2 => (fun(second: Int @ 2): Int @ 2 => lift[2](!@1 cell)) (f " +
-      "2@1)@1) (f 1@1)@1")
+      "let cell = ref(0) in let make (u: Unit): Int -> Int = let ignored = cell := ! cell + 1 in fun(x:" +
+      " Int): Int => x in let f = let $s0 = make (()) in lift[1](fun($s1: Int): Int @ 2 => lift[2]($s0 $s1)" +
+      " |> 2) in (fun(first: Int @ 2): Int @ 2 => (fun(second: Int @ 2): Int @ 2 => lift[2](! cell)) (f " +
+      "2)) (f 1)")
     assertEquals(run(s"run($src)"), Value.VNum(1))
   }
 
@@ -769,13 +769,13 @@ class ElabTest extends FunSuite:
   test("run erases staged types in a closed code-producing expression") {
     val direct = "run(lift[2](fun(x: Code[Int]) => x))(3)"
     assertEquals(pretty.expr(infer(parse(direct))),
-      "(run(let $s0 (x: Int @ 2): Int @ 2 = x in fun@2($s1: Int @ 2): Int @ 2 => $s0 $s1@1)) 3@1")
+      "(run(let $s0 (x: Int @ 2): Int @ 2 = x in fun@2($s1: Int @ 2): Int @ 2 => $s0 $s1)) 3")
     assertEquals(run(direct), Value.VNum(3))
     val staged = "run((sfun[s] => fun@s(x: Code[Int]) => x)[2])(3)"
     val typed = infer(parse(staged))
     assertEquals(pretty.expr(typed),
-      "(run((sfun[s] => let $s0 (x: Int @ 2): Int @ 2 = x in fun@s($s1: Int @ 2): Int @ 2 => $s0 $s1@1)[2])) " +
-      "3@1")
+      "(run((sfun[s] => let $s0 (x: Int @ 2): Int @ 2 = x in fun@s($s1: Int @ 2): Int @ 2 => $s0 $s1)[2])) " +
+      "3")
     assert(Nil.implyTyEq(typed.ty.get, TInt.at()))
     assertEquals(run(staged), Value.VNum(3))
     val ascribed = "run((lift[2](1): Int@2))"
@@ -804,14 +804,14 @@ class ElabTest extends FunSuite:
   test("fix selects its stage from the declared recursive type") {
     val static = "fix f: Int -> Int. fun(n: Int) => if n <= 0 then 1 else f(n - 1)"
     assertEquals(pretty.expr(infer(parse(static))),
-      "letrec@1 f (n: Int): Int = (if@1 n <=@1 0 then 1 else f (n -@1 1)@1) |> 1 in f")
+      "letrec f (n: Int): Int = (if n <= 0 then 1 else f (n - 1)) |> 1 in f")
     assertEquals(run(s"($static)(3)"), Value.VNum(1))
     assertEquals(pretty.expr(infer(parse("fix@1 f: Int -> Int. fun(n: Int) => n"))),
-      "letrec@1 f (n: Int): Int = n |> 1 in f")
+      "letrec f (n: Int): Int = n |> 1 in f")
     val dynamic = "fix f: Code[Int -> Int]. fun@2(n: Code[Int]) => if n <= 0 then 1 else f(n - 1)"
     assertEquals(pretty.expr(infer(parse(dynamic))),
       "letrec@2 f = fun@2($s2: Int @ 2): Int @ 2 => (let $s0 (n: Int @ 2): Int @ 2 = if@2 n <=@2 lift[2](0) " +
-      "then lift[2](1) else f (n -@2 lift[2](1))@2 in fun@2($s1: Int @ 2): Int @ 2 => $s0 $s1@1) $s2@2 |> 2 in " +
+      "then lift[2](1) else f (n -@2 lift[2](1))@2 in fun@2($s1: Int @ 2): Int @ 2 => $s0 $s1) $s2@2 |> 2 in " +
       "f")
     assertEquals(run(s"run(($dynamic)(3))"), Value.VNum(1))
   }
@@ -822,7 +822,7 @@ class ElabTest extends FunSuite:
     assertEquals(pretty.expr(infer(parse(src))),
       "sfun[s] => letrec@s f = fun@s($s2: Int @ s): Int @ s => (let $s0 (n: Int @ s): Int @ ((s | 1) | s) = " +
       "if@s n <=@(s | 1) lift[(s | 1)](0) then lift[((s | 1) | s)](1) else f (n -@(s | 1) lift[(s | 1)](1))@s " +
-      "in fun@s($s1: Int @ s): Int @ ((s | 1) | s) => $s0 $s1@1) $s2@s |> ((((1 | s) | 1) | s) | 1) in f")
+      "in fun@s($s1: Int @ s): Int @ ((s | 1) | s) => $s0 $s1) $s2@s |> ((((1 | s) | 1) | s) | 1) in f")
     assertEquals(run(s"($src)[1](3)"), Value.VNum(1))
     assertEquals(run(s"run(($src)[2](lift[2](3)))"), Value.VNum(1))
   }
@@ -831,8 +831,8 @@ class ElabTest extends FunSuite:
     val src = "fix f: forall[s]. Int ->[s] Int@s. sfun[s] => fun(n: Int) => " +
       "if n <= 0 then lift[s](1) else f[s](n - 1)"
     assertEquals(pretty.expr(infer(parse(src))),
-      "letrec@1 f[$s1] = (sfun[s] => fun(n: Int): Int @ s => if@1 n <=@1 0 then lift[s](1) else f[s] (n -@1 " +
-      "1)@1)[$s1] |> 1 in f")
+      "letrec f[$s1] = (sfun[s] => fun(n: Int): Int @ s => if n <= 0 then lift[s](1) else f[s] (n - " +
+      "1))[$s1] |> 1 in f")
     assertEquals(run(s"($src)[1](3)"), Value.VNum(1))
     assertEquals(run(s"run(($src)[2](3))"), Value.VNum(1))
   }
@@ -847,9 +847,9 @@ class ElabTest extends FunSuite:
         before * 100 + !cell
       """
       assertEquals(pretty.expr(infer(parse(src))),
-        "let cell = ref@1(0) in let f = letrec@1 f ($s0: Int): Int = (let ignored = cell :=@1 !@1 cell +@1 1 in " +
-        "fun(n: Int): Int => n) $s0@1 |> 1 in f in let before = !@1 cell in let first = f 1@1 in let second = f " +
-        "2@1 in before *@1 100 +@1 !@1 cell")
+        "let cell = ref(0) in let f = letrec f ($s0: Int): Int = (let ignored = cell := ! cell + 1 in " +
+        "fun(n: Int): Int => n) $s0 |> 1 in f in let before = ! cell in let first = f 1 in let second = f " +
+        "2 in before * 100 + ! cell")
       assertEquals(run(src), Value.VNum(2))
     }
     {
@@ -863,7 +863,7 @@ class ElabTest extends FunSuite:
       assertEquals(pretty.expr(infer(parse(src))),
         "let cell = ref@2(lift[2](0)) in letrec@2 f = fun@2($s2: Int @ 2): Int @ 2 => (let ignored = cell :=@2 " +
         "!@2 cell +@2 lift[2](1) in let $s0 (n: Int @ 2): Int @ 2 = n in fun@2($s1: Int @ 2): Int @ 2 => $s0 " +
-        "$s1@1) $s2@2 |> 2 in let before = !@2 cell in let first = f (lift[2](1))@2 in let second = f " +
+        "$s1) $s2@2 |> 2 in let before = !@2 cell in let first = f (lift[2](1))@2 in let second = f " +
         "(lift[2](2))@2 in before *@2 lift[2](100) +@2 !@2 cell")
       assertEquals(run(s"run($src)"), Value.VNum(2))
     }
@@ -874,7 +874,7 @@ class ElabTest extends FunSuite:
       val src = "fix f: forall[s]. Int@s -> Int@s. " +
         "if true then sfun[s] => fun(x: Int@s) => x else f"
       assertEquals(pretty.expr(infer(parse(src))),
-      "letrec@1 f[$s2] = (if@1 true then sfun[s] => fun(x: Int @ s): Int @ s => x else f)[$s2] |> 1 in f")
+      "letrec f[$s2] = (if true then sfun[s] => fun(x: Int @ s): Int @ s => x else f)[$s2] |> 1 in f")
       assertEquals(run(s"($src)[1](3)"), Value.VNum(3))
       assertEquals(run(s"run(($src)[2](3))"), Value.VNum(3))
     }
@@ -887,8 +887,8 @@ class ElabTest extends FunSuite:
         before * 100 + !cell
       """
       assertEquals(pretty.expr(infer(parse(src))),
-        "let cell = ref@1(0) in letrec@1 f[$s1] = (let ignored = cell :=@1 !@1 cell +@1 1 in sfun[s] => 1)[$s1] " +
-        "|> 1 in let before = !@1 cell in let first = f[1] in let second = f[2] in before *@1 100 +@1 !@1 cell")
+        "let cell = ref(0) in letrec f[$s1] = (let ignored = cell := ! cell + 1 in sfun[s] => 1)[$s1] " +
+        "|> 1 in let before = ! cell in let first = f[1] in let second = f[2] in before * 100 + ! cell")
       assertEquals(run(src), Value.VNum(2))
     }
   }
@@ -1074,7 +1074,7 @@ class CoreTypingTest extends FunSuite:
     {
       val typed = core.infer(parse("1 +@1 2"))
       assertEquals(typed.ty, Some(TInt))
-      assertEquals(pretty.expr(typed), "1 +@1 2")
+      assertEquals(pretty.expr(typed), "1 + 2")
     }
     {
       val typed = core.infer(parse("lift[2](1) +@2 lift[2](2)"))
@@ -1098,7 +1098,7 @@ class CoreTypingTest extends FunSuite:
     {
       val typed = core.infer(parse("if@1 true then lift[2](1) else lift[2](2)"))
       assertEquals(typed.ty, Some(TInt.at(Dyn)))
-      assertEquals(pretty.expr(typed), "if@1 true then lift[2](1) else lift[2](2)")
+      assertEquals(pretty.expr(typed), "if true then lift[2](1) else lift[2](2)")
     }
     {
       val typed = core.infer(parse("if@2 lift[2](true) then lift[2](1) else lift[2](2)"))
@@ -1110,7 +1110,7 @@ class CoreTypingTest extends FunSuite:
   test("application checks its argument without coercing it") {
     val typed = core.infer(parse("(fun(x: Int@2) => x)(lift[2](1))@1"))
     assertEquals(typed.ty, Some(TInt.at(Dyn)))
-    assertEquals(pretty.expr(typed), "(fun(x: Int @ 2) => x) (lift[2](1))@1")
+    assertEquals(pretty.expr(typed), "(fun(x: Int @ 2) => x) (lift[2](1))")
   }
 
   test("let keeps the body's stage independently of the binding") {
@@ -1141,14 +1141,14 @@ class CoreTypingTest extends FunSuite:
       "letrec@1 f: Int -> Int = fun(x: Int): Int => f(x)@1 in f(1)@1"))
     assertEquals(typed.ty, Some(TInt))
     assertEquals(pretty.expr(typed),
-      "letrec@1 f = (fun(x: Int): Int => f x@1 : Int -> Int) in f 1@1")
+      "letrec f = (fun(x: Int): Int => f x : Int -> Int) in f 1")
   }
 
   test("references retain their element stages") {
     val typed = core.infer(parse("let r = ref@1(lift[2](1)) in let u = r :=@1 lift[2](2) in !@1 r"))
     assertEquals(typed.ty, Some(TInt.at(Dyn)))
     assertEquals(pretty.expr(typed),
-      "let r = ref@1(lift[2](1)) in let u = r :=@1 lift[2](2) in !@1 r")
+      "let r = ref(lift[2](1)) in let u = r := lift[2](2) in ! r")
   }
 
   test("run checks closed code and erases its result type") {
@@ -1160,11 +1160,11 @@ class CoreTypingTest extends FunSuite:
   test("elaborated function coercions pass core typing unchanged") {
     val elaborated = Elaboration.infer(parse("(fun(x: Int@2) => x : Int ->[2] Int@2)"))
     assertEquals(pretty.expr(elaborated),
-      "let $s0 (x: Int @ 2): Int @ 2 = x in lift[1](fun($s1: Int): Int @ 2 => $s0 (lift[2]($s1))@1 |> 2)")
+      "let $s0 (x: Int @ 2): Int @ 2 = x in lift[1](fun($s1: Int): Int @ 2 => $s0 (lift[2]($s1)) |> 2)")
     val typed = core.infer(elaborated)
     assert(Nil.implyTyEq(typed.ty.get, TFun(TInt, TInt.at(Dyn), Dyn)))
     assertEquals(pretty.expr(typed),
-      "let $s0 (x: Int @ 2): Int @ 2 = x in lift[1](fun($s1: Int): Int @ 2 => $s0 (lift[2]($s1))@1 |> 2)")
+      "let $s0 (x: Int @ 2): Int @ 2 = x in lift[1](fun($s1: Int): Int @ 2 => $s0 (lift[2]($s1)) |> 2)")
   }
 
 class CoreTypingNegativeTest extends FunSuite:

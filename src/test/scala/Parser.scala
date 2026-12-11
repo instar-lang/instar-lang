@@ -389,13 +389,6 @@ class ParserTest extends FunSuite:
     assertEquals(parsed, expected)
   }
 
-  test("parses fix with a stage variable") {
-    val parsed = parse("fix@s loop. fun(x: Int): Int => x")
-    val expected = ELetRec("loop",
-      ELam("x", Some(TInt), EVar("x"), Some(TInt)), EVar("loop"), Some(SVar("s")))
-    assertEquals(parsed, expected)
-  }
-
   test("parses an explicitly annotated recursive binder") {
     assertEquals(parse("fix loop: Int -> Int. fun(x: Int) => x"),
       ELetRec("loop", EAscribe(ELam("x", Some(TInt), EVar("x"), None), TFun(TInt, TInt)), EVar("loop")))
@@ -468,7 +461,7 @@ class ParserTest extends FunSuite:
     )
     assertEquals(
       parse("id[Code[Int]](5)"),
-      EApp(ETApp(EVar("id"), TCode(TInt)), ENum(5), None),
+      EApp(ETApp(EVar("id"), TInt.at(Dyn)), ENum(5), None),
     )
   }
 
@@ -505,11 +498,11 @@ class ParserTest extends FunSuite:
   }
 
   test("`[...]` carries both type and stage arguments, told apart by case") {
-    assertEquals(parseType("Code[Int]"), TCode(TInt))
+    assertEquals(parseType("Code[Int]"), TInt.at(Dyn))
     assertEquals(parseType("Ref[Int]"), TRef(TInt))
     assertEquals(parseType("Array[Int]"), TArr(TInt))
     assertEquals(parseType("Array[Array[Int]]"), TArr(TArr(TInt)))
-    assertEquals(parseType("Code[Code[Int]]"), TCode(TCode(TInt)))
+    assertEquals(parseType("Code[Code[Int]]"), TInt.at(Dyn))
 
     assertEquals(parse("f[2]"), ESApp(EVar("f"), SNum(2)))
     assertEquals(parse("f[s]"), ESApp(EVar("f"), SVar("s")))
@@ -569,7 +562,7 @@ class ParserTest extends FunSuite:
     assertEquals(parse("pack [Int, 42]"), EPack(TInt, ENum(42)))
     assertEquals(
       parse("pack [Code[Int], lift[2](1)]"),
-      EPack(TCode(TInt), ELift(ENum(1), SNum(2))),
+      EPack(TInt.at(Dyn), ELift(ENum(1), SNum(2))),
     )
     assertEquals(
       parse("unpack [T, x] = pack [Int, 41] in x + 1"),

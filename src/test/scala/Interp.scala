@@ -849,7 +849,7 @@ class CoreEffTest extends Base {
 
     testEval(EApp1(ETApp(id, TInt), ENum(42)), "VNum(42)")
     testEval(EApp1(ETApp(id, TBool), EBool(true)), "VBool(true)")
-    testEval(EApp1(ETApp(id, TCode(TInt)), ENum(5)), "VNum(5)")
+    testEval(EApp1(ETApp(id, TInt.at(Dyn)), ENum(5)), "VNum(5)")
 
     val id2 = ETLam("T", ETLam("U", ELam("x", Some(TVar("T")), EVar("x"), None)))
     testEval(EApp1(ETApp(ETApp(id2, TInt), TBool), ENum(5)), "VNum(5)")
@@ -867,7 +867,7 @@ class CoreEffTest extends Base {
   }
 
   test("exist-code") {
-    val e = EUnpack("T", "x", EPack(TCode(TInt), ENum2(42)), EVar("x"))
+    val e = EUnpack("T", "x", EPack(TInt.at(Dyn), ENum2(42)), EVar("x"))
     testEval(e, "VCode(ENum(42))")
     testEval(ERun(e), "VNum(42)")
   }

@@ -65,7 +65,6 @@ object Lexer:
     case Type
     case Match
     case With
-    case Bar
     case EOF
 
   case class Token(kind: Kind, lexeme: String, line: Int, col: Int)
@@ -236,7 +235,6 @@ object Lexer:
             add(Kind.BangEq, "!=", startLine, startCol)
           else
             add(Kind.Bang, "!", startLine, startCol)
-        case '|' => advance(); add(Kind.Bar, "|", startLine, startCol)
         case '<' =>
           advance()
           if !atEnd() && current() == '=' then
@@ -465,7 +463,7 @@ private case class Parser(tokens: Vector[Token]):
   private def parseConstructors(): List[Constructor] =
     val ctors = ArrayBuffer.empty[Constructor]
     ctors += parseConstructor()
-    while at(Kind.Bar) do
+    while at(Kind.Join) do
       advance()
       ctors += parseConstructor()
     ctors.toList
@@ -490,7 +488,7 @@ private case class Parser(tokens: Vector[Token]):
     val scrutinee = parseExpr()
     expect(Kind.With, "`with`")
     val cases = ArrayBuffer.empty[MatchCase]
-    while at(Kind.Bar) do
+    while at(Kind.Join) do
       advance()
       cases += parseMatchCase()
     if cases.isEmpty then fail("Expected at least one `|` case")
@@ -572,8 +570,8 @@ private case class Parser(tokens: Vector[Token]):
     if at(Kind.Minus) then
       advance()
       val stage = parseOptionalStageValue()
-      if at(Kind.IntLit) then ENum(-advance().lexeme.toInt)
-      else if at(Kind.FloatLit) then EFloat(-advance().lexeme.toDouble)
+      if stage.isEmpty && at(Kind.IntLit) then ENum(-advance().lexeme.toInt)
+      else if stage.isEmpty && at(Kind.FloatLit) then EFloat(-advance().lexeme.toDouble)
       else EUnaryOp("-", parseUnary(), stage)
     else if at(Kind.Bang) then
       advance()
@@ -749,7 +747,7 @@ private case class Parser(tokens: Vector[Token]):
         val binders = parseStageBinders()
         val effect = if at(Kind.FatArrow) then
           advance()
-          parseBracketedStage()
+          parseBracketStage()
         else
           expect(Kind.Dot, "`.`")
           Sta
@@ -773,7 +771,7 @@ private case class Parser(tokens: Vector[Token]):
     val lhs = parseAtType()
     if at(Kind.Arrow) then
       advance()
-      val effect = if at(Kind.LBracket) then parseBracketedStage() else Sta
+      val effect = if at(Kind.LBracket) then parseBracketStage() else Sta
       TFun(lhs, parseTypeExpr(), effect).at()
     else lhs
 
@@ -790,14 +788,13 @@ private case class Parser(tokens: Vector[Token]):
       case Kind.Identifier =>
         val name = advance().lexeme
         val args = if at(Kind.LBracket) then parseBracketArgs() else Nil
-        if isDataType(name) then TCon(name, args) else applyTypeConstructor(name, args)
+        if isDataType(name) then TCon(name, args).at() else applyTypeConstructor(name, args).at()
       case Kind.LParen =>
         advance()
         val ty = parseTypeExpr()
         expect(Kind.RParen, "`)`")
         ty
-      case _ =>
-        fail("Expected a type")
+      case _ => fail("Expected a type")
 
   private def applyTypeConstructor(name: String, args: List[Stage | Type]): Type =
     (name, args) match
@@ -819,8 +816,6 @@ private case class Parser(tokens: Vector[Token]):
         fail(s"Type variables must be uppercase; found `$v`")
       case (v, _) =>
         fail(s"Unsupported type constructor `$v`")
-
-      case _ => fail("Expected a type")
 
   private def normalizeType(ty: Type): Type =
     val base = ty.base match
@@ -851,9 +846,9 @@ private case class Parser(tokens: Vector[Token]):
       current.kind match
         case Kind.LBracket =>
           parseStageBinders().foreach { case (name, constraints) =>
-            out += (if isLowerName(name) then HeaderBinder.Stage(name, constraints)
-              else if constraints.isEmpty then HeaderBinder.TypeParam(name)
-              else fail("Type binders cannot have stage constraints"))
+            if isLowerName(name) then out += HeaderBinder.Stage(name, constraints)
+            else if constraints.isEmpty then out += HeaderBinder.TypeParam(name)
+            else fail("Type binders cannot have stage constraints")
           }
         case Kind.LParen =>
           advance()
@@ -987,7 +982,7 @@ private case class Parser(tokens: Vector[Token]):
       case Kind.IntLit => parseStage()
       case Kind.Identifier if isLowerName(current.lexeme) => parseStage()
       case Kind.Identifier if isUpperName(current.lexeme) => parseTypeExpr()
-      case Kind.LParen => parseTypeExpr()
+      case Kind.Forall | Kind.Exists | Kind.LParen => parseTypeExpr()
       case _ =>
         fail(s"Expected a stage variable (lowercase) or a type (uppercase) but found `${current.lexeme}`")
 

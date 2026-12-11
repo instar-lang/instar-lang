@@ -954,29 +954,28 @@ class Stream52 extends Stream52Base {
     }
     */
     val expected =
-      """|let x19 (x0) =
+      """|let x18 (x0) =
          |  let x1 = ref(0) in
-         |  let x17 = fix f2.
-         |    let x16 (x3) =
-         |      let x4 = ! x1 in
-         |      let x5 = len(x0) in
-         |      let x6 = x4 < x5 in
-         |      let x15 = if x6 then
-         |        let x7 = ! x1 in
-         |        let x8 = get(x0, x7) in
-         |        let x9 = ! x1 in
-         |        let x10 = x9 + 1 in
-         |        let x11 = x1 := x10 in
-         |        let x12 = x8 * x8 in
-         |        let x13 = x3 + x12 in
-         |        let x14 = f2 x13 in x14
-         |      else
-         |        x3
-         |      in x15
-         |    in x16
+         |  letrec x2 = let x16 (x3) =
+         |    let x4 = ! x1 in
+         |    let x5 = len(x0) in
+         |    let x6 = x4 < x5 in
+         |    let x15 = if x6 then
+         |      let x7 = ! x1 in
+         |      let x8 = get(x0, x7) in
+         |      let x9 = ! x1 in
+         |      let x10 = x9 + 1 in
+         |      let x11 = x1 := x10 in
+         |      let x12 = x8 * x8 in
+         |      let x13 = x3 + x12 in
+         |      let x14 = x2 x13 in x14
+         |    else
+         |      x3
+         |    in x15
+         |  in x16
          |  in
-         |  let x18 = x17 0 in x18
-         |in x19""".stripMargin
+         |  let x17 = x2 0 in x17
+         |in x18""".stripMargin
     assertEquals(code, expected)
   }
 
@@ -1528,18 +1527,17 @@ class Futamura extends FutamuraBase {
 
   test("§Futamura: the residual factorial is the recursive function") {
     val expected =
-      """|let x8 = fix f0.
-         |  let x7 (x1) =
-         |    let x2 = x1 == 0 in
-         |    let x6 = if x2 then
-         |      1
-         |    else
-         |      let x3 = x1 - 1 in
-         |      let x4 = f0 x3 in
-         |      let x5 = x1 * x4 in x5
-         |    in x6
-         |  in x7
-         |in x8""".stripMargin
+      """|letrec x0 = let x7 (x1) =
+         |  let x2 = x1 == 0 in
+         |  let x6 = if x2 then
+         |    1
+         |  else
+         |    let x3 = x1 - 1 in
+         |    let x4 = x0 x3 in
+         |    let x5 = x1 * x4 in x5
+         |  in x6
+         |in x7
+         |in x0""".stripMargin
     val src = futamuraSource(
       exprDecl,
       listDecl,
@@ -1558,26 +1556,25 @@ class Futamura extends FutamuraBase {
 
   test("§Futamura: the residual fibonacci is the recursive function") {
     val expected =
-      """|let x13 = fix f0.
-         |  let x12 (x1) =
-         |    let x2 = x1 == 0 in
-         |    let x11 = if x2 then
-         |      0
+      """|letrec x0 = let x12 (x1) =
+         |  let x2 = x1 == 0 in
+         |  let x11 = if x2 then
+         |    0
+         |  else
+         |    let x3 = x1 - 1 in
+         |    let x4 = x3 == 0 in
+         |    let x10 = if x4 then
+         |      1
          |    else
-         |      let x3 = x1 - 1 in
-         |      let x4 = x3 == 0 in
-         |      let x10 = if x4 then
-         |        1
-         |      else
-         |        let x5 = x1 - 1 in
-         |        let x6 = f0 x5 in
-         |        let x7 = x1 - 2 in
-         |        let x8 = f0 x7 in
-         |        let x9 = x6 + x8 in x9
-         |      in x10
-         |    in x11
-         |  in x12
-         |in x13""".stripMargin
+         |      let x5 = x1 - 1 in
+         |      let x6 = x0 x5 in
+         |      let x7 = x1 - 2 in
+         |      let x8 = x0 x7 in
+         |      let x9 = x6 + x8 in x9
+         |    in x10
+         |  in x11
+         |in x12
+         |in x0""".stripMargin
     val src = futamuraSource(
       exprDecl,
       listDecl,

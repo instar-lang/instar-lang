@@ -41,10 +41,8 @@ private def renderPretty(expr: Expr, indent: Int): String =
   expr match
     case ELet(x, rhs, body) =>
       renderPrettyLet(s"let $x", rhs, body, indent)
-    case ELetRec(f, rhs, body) =>
-      renderPrettyLet(s"letrec $f", rhs, body, indent)
-    case EFix(f, e, st) =>
-      s"fix${renderStageValue(st)} $f.\n${pad(indent + 1)}${renderPretty(e, indent + 1)}"
+    case ELetRec(f, rhs, body, st) =>
+      renderPrettyLet(s"letrec${renderStageValue(st)} $f", rhs, body, indent)
     case ECond(c, t, e, st) =>
       s"if${renderStageValue(st)} ${renderExpr(c, 0)} then\n" +
         s"${pad(indent + 1)}${renderPretty(t, indent + 1)}\n" +
@@ -72,12 +70,12 @@ private def renderPrettyBody(body: Expr, indent: Int): String =
 
 private def isLetExpr(expr: Expr): Boolean =
   expr match
-    case ELet(_, _, _) | ELetRec(_, _, _) => true
+    case ELet(_, _, _) | ELetRec(_, _, _, _) => true
     case _ => false
 
 private def isMultilineExpr(expr: Expr): Boolean =
   expr match
-    case ELet(_, _, _) | ELetRec(_, _, _) | EFix(_, _, _) | ECond(_, _, _, _) => true
+    case ELet(_, _, _) | ELetRec(_, _, _, _) | ECond(_, _, _, _) => true
     case _ => false
 
 private def renderExpr(expr: Expr, parentPrec: Int): String =

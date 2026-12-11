@@ -483,31 +483,31 @@ def eval(e: Expr, ρ: Env, ς: StEnv, σ: Store, k: Cont, γ: MCont)(using c: Ca
           reflect(EAssign1(x1, x2), σ2, k, γ2)
         }, γ1)
       }, γ)
-    case EArrAlloc(n, init, s) if evalExprStage(s, ς) == Sta =>
+    case EArrAlloc(n, init, s) if evalStage(s, ς) == Sta =>
       eval(n, ρ, ς, σ, { case (VNum(size), σ1, γ1) =>
         eval(init, ρ, ς, σ1, { case (v, σ2, γ2) =>
           k(VArr(Array.fill(size)(v)), σ2, γ2)
         }, γ1)
       }, γ)
-    case EArrAlloc(n, init, s) if evalExprStage(s, ς) == Dyn =>
+    case EArrAlloc(n, init, s) if evalStage(s, ς) == Dyn =>
       eval(n, ρ, ς, σ, { case (VCode(x1), σ1, γ1) =>
         eval(init, ρ, ς, σ1, { case (VCode(x2), σ2, γ2) =>
           reflect(EArrAlloc1(x1, x2), σ2, k, γ2)
         }, γ1)
       }, γ)
-    case EArrGet(a, i, s) if evalExprStage(s, ς) == Sta =>
+    case EArrGet(a, i, s) if evalStage(s, ς) == Sta =>
       eval(a, ρ, ς, σ, { case (VArr(elems), σ1, γ1) =>
         eval(i, ρ, ς, σ1, { case (VNum(ix), σ2, γ2) =>
           k(elems(ix), σ2, γ2)
         }, γ1)
       }, γ)
-    case EArrGet(a, i, s) if evalExprStage(s, ς) == Dyn =>
+    case EArrGet(a, i, s) if evalStage(s, ς) == Dyn =>
       eval(a, ρ, ς, σ, { case (VCode(x1), σ1, γ1) =>
         eval(i, ρ, ς, σ1, { case (VCode(x2), σ2, γ2) =>
           reflect(EArrGet1(x1, x2), σ2, k, γ2)
         }, γ1)
       }, γ)
-    case EArrSet(a, i, e2, s) if evalExprStage(s, ς) == Sta =>
+    case EArrSet(a, i, e2, s) if evalStage(s, ς) == Sta =>
       eval(a, ρ, ς, σ, { case (VArr(elems), σ1, γ1) =>
         eval(i, ρ, ς, σ1, { case (VNum(ix), σ2, γ2) =>
           eval(e2, ρ, ς, σ2, { case (v, σ3, γ3) =>
@@ -516,7 +516,7 @@ def eval(e: Expr, ρ: Env, ς: StEnv, σ: Store, k: Cont, γ: MCont)(using c: Ca
           }, γ2)
         }, γ1)
       }, γ)
-    case EArrSet(a, i, e2, s) if evalExprStage(s, ς) == Dyn =>
+    case EArrSet(a, i, e2, s) if evalStage(s, ς) == Dyn =>
       eval(a, ρ, ς, σ, { case (VCode(x1), σ1, γ1) =>
         eval(i, ρ, ς, σ1, { case (VCode(x2), σ2, γ2) =>
           eval(e2, ρ, ς, σ2, { case (VCode(x3), σ3, γ3) =>
@@ -524,11 +524,11 @@ def eval(e: Expr, ρ: Env, ς: StEnv, σ: Store, k: Cont, γ: MCont)(using c: Ca
           }, γ2)
         }, γ1)
       }, γ)
-    case EArrLen(a, s) if evalExprStage(s, ς) == Sta =>
+    case EArrLen(a, s) if evalStage(s, ς) == Sta =>
       eval(a, ρ, ς, σ, { case (VArr(elems), σ1, γ1) =>
         k(VNum(elems.length), σ1, γ1)
       }, γ)
-    case EArrLen(a, s) if evalExprStage(s, ς) == Dyn =>
+    case EArrLen(a, s) if evalStage(s, ς) == Dyn =>
       eval(a, ρ, ς, σ, { case (VCode(x), σ1, γ1) =>
         reflect(EArrLen1(x), σ1, k, γ1)
       }, γ)
