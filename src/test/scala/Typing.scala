@@ -23,7 +23,7 @@ class Fixme extends FunSuite:
         f[2, 2]
       """
       val checked = elaborate(parse(str))
-      assert(Nil.implyTyEq(checked.ty.get, TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
+      assert(Nil |= (checked.ty.get === TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
     }
     {
       val str = """
@@ -31,7 +31,7 @@ class Fixme extends FunSuite:
         f[1][1]
       """
       val checked = elaborate(parse(str))
-      assert(Nil.implyTyEq(checked.ty.get, TFun(TInt, TInt).at()))
+      assert(Nil |= (checked.ty.get === TFun(TInt, TInt).at()))
     }
   }
 
@@ -51,34 +51,34 @@ class TypingTest extends FunSuite:
     val code = instar.parser.parseType("Code[Int@1 -> Int@2]")
     val annotated = instar.parser.parseType("(Int@2 -> Int@2)@2")
     assertEquals(code, annotated)
-    assert(Nil.implyTyEq(code, annotated))
+    assert(Nil |= (code === annotated))
   }
 
   test("Code recursively interprets nested type annotations at stage 2") {
     val code = instar.parser.parseType("Code[(Int@1 -> Ref[Int@1])@1 -> Int@1]")
     val annotated = instar.parser.parseType("((Int@2 -> Ref[Int@2]@2)@2 -> Int@2)@2")
-    assert(Nil.implyTyEq(code, annotated))
-    assert(Nil.implyTyEq(instar.parser.parseType("Code[Code[Int@1 -> Int@1]]"),
+    assert(Nil |= (code === annotated))
+    assert(Nil |= (instar.parser.parseType("Code[Code[Int@1 -> Int@1]]") ===
       instar.parser.parseType("(Int@2 -> Int@2)@2")))
   }
 
   test("stage-poly function") {
     val str1 = "(let f[s] = fun@s(x: Int @ s) => x in let g[s] = f[s] in fun(unit: Unit) => g[2]) (())"
     val checked1 = elaborate(parse(str1))
-    assert(Nil.implyTyEq(checked1.ty.get, TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
+    assert(Nil |= (checked1.ty.get === TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
     val str2 = """
       let f[s] = fun@s(x: Int @ s) => x in
       let g[s] = f[s] in
       g[1]
     """
     val checked2 = elaborate(parse(str2))
-    assert(Nil.implyTyEq(checked2.ty.get, TFun(TInt, TInt).at()))
+    assert(Nil |= (checked2.ty.get === TFun(TInt, TInt).at()))
   }
 
   test("infer resolves omitted first-stage markers") {
     val typed = elaborate(parse("let inc = fun(x: Int): Int => x + 1 in inc(41)"))
 
-    assert(Nil.implyTyEq(typed.ty.get, TInt.at()))
+    assert(Nil |= (typed.ty.get === TInt.at()))
     assertEquals(pretty.expr(typed),
       "let inc (x: Int): Int = x + 1 in inc 41")
   }
@@ -86,14 +86,14 @@ class TypingTest extends FunSuite:
   test("ascription fills in the lambda result type") {
     val checked = elaborate(parse("((fun(x: Int) => x): Int -> Int)"))
 
-    assert(Nil.implyTyEq(checked.ty.get, TFun(TInt, TInt).at()))
+    assert(Nil |= (checked.ty.get === TFun(TInt, TInt).at()))
     assertEquals(pretty.expr(checked),
       "fun(x: Int): Int => x")
   }
 
   test("infer instantiates stage-polymorphic expressions") {
     val typed = elaborate(parse("(sfun[s] => lift[s](fun(x: Int @ s): Int @ s => x))[2]"))
-    assert(Nil.implyTyEq(typed.ty.get, TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
+    assert(Nil |= (typed.ty.get === TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
     val inst = typed.asInstanceOf[ESApp]
     assertEquals(inst.st, SNum(2))
   }
@@ -105,7 +105,7 @@ class TypingTest extends FunSuite:
       in fact(5)
     """
     val typed = elaborate(parse(src))
-    assert(Nil.implyTyEq(typed.ty.get, TInt.at()))
+    assert(Nil |= (typed.ty.get === TInt.at()))
     assertEquals(pretty.expr(typed),
       "letrec fact (n: Int): Int = if n <= 1 then 1 else n * fact (n - 1) in fact 5")
   }
@@ -115,7 +115,7 @@ class TypingTest extends FunSuite:
       "fix fib: Int -> Int. fun(n: Int) => if n <= 1 then 1 else n * fib(n - 1)"
 
     val typed = elaborate(parse(src))
-    assert(Nil.implyTyEq(typed.ty.get, TFun(TInt, TInt).at()))
+    assert(Nil |= (typed.ty.get === TFun(TInt, TInt).at()))
     assertEquals(pretty.expr(typed),
       "letrec fib (n: Int): Int = if n <= 1 then 1 else n * fib (n - 1) in fib")
   }
@@ -128,30 +128,30 @@ class TypingTest extends FunSuite:
         TForallSt("c", TAt(TInt, SVar("c"))),
       )
 
-    assert(Nil.implyTyEq(elaborate(parse(src)).ty.get, expected))
+    assert(Nil |= (elaborate(parse(src)).ty.get === expected))
     val checked = elaborate(parse(s"(($src): (forall[b]. Int @ b) -> (forall[c]. Int @ c))"))
-    assert(Nil.implyTyEq(checked.ty.get, expected.at()))
+    assert(Nil |= (checked.ty.get === expected.at()))
     }
 
   test("stage poly add") {
     val expr = "(let add[s] (x: Int @ s) (y: Int @ s) = x +@s y in fun(unit: Unit) => add[2] (lift[2](2)) (lift[2](3))) (())"
     val inferred = elaborate(parse(expr))
-    assert(Nil.implyTyEq(inferred.ty.get, TInt.at(Dyn)))
+    assert(Nil |= (inferred.ty.get === TInt.at(Dyn)))
   }
 
   test("quantified constraints are compared up to alpha-renaming and entailment") {
     val ty = instar.parser.parseType("forall[s: 1 <= s, s <= 2]. Int@s")
     val expected = instar.parser.parseType("forall[t]. Int@t")
-    assert(Nil.implyTyEq(ty, expected))
-    assert(!Nil.implyTyEq(instar.parser.parseType("forall[s: 2 <= s]. Int@s"), expected))
+    assert(Nil |= (ty === expected))
+    assert(!(Nil |= (instar.parser.parseType("forall[s: 2 <= s]. Int@s") === expected)))
   }
 
 class ElabTest extends FunSuite:
   private def run(src: String): Value =
     val elaborated = elaborate(parse(src))
     val checked = typeCheck(elaborated)
-    assert(Nil.implyTyEq(checked.ty.get, elaborated.ty.get))
-    assert(Nil.implyStEq(checked.effect, elaborated.effect))
+    assert(Nil |= (checked.ty.get === elaborated.ty.get))
+    assert(Nil |= (checked.effect === elaborated.effect))
     instar.interp.eval(checked)._1
 
   test("application uses the parsed expansion of Code") {
@@ -162,7 +162,7 @@ class ElabTest extends FunSuite:
       "fun(f: (Int @ 2 -> Int @ 2) @ 2) => f 1")
     assertEquals(pretty.expr(typed),
       "fun(f: (Int @ 2 -> Int @ 2) @ 2): Int @ 2 => f (lift[2](1))@2")
-    assert(Nil.implyTyEq(typed.ty.get,
+    assert(Nil |= (typed.ty.get ===
       TFun(TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn), TInt.at(Dyn), Dyn)))
     assertEquals(run(s"run(($src)(fun@2(x: Int@2) => x))"), Value.VNum(1))
   }
@@ -192,7 +192,7 @@ class ElabTest extends FunSuite:
     {
       val src = "(sfun[a, b] => lift[a](1))[2]"
       val typed = elaborate(parse(src))
-      assert(Nil.implyTyEq(typed.ty.get, TForallSt("b", TAt(TInt, Dyn), Nil, Dyn)))
+      assert(Nil |= (typed.ty.get === TForallSt("b", TAt(TInt, Dyn), Nil, Dyn)))
       assertEquals(pretty.expr(typed), "(sfun[$s0, $s1] => lift[$s0](1))[2]")
       assertEquals(run(s"run(($src)[1])"), Value.VNum(1))
     }
@@ -200,7 +200,7 @@ class ElabTest extends FunSuite:
 
   test("checking converts the elaborated term directly") {
     val typed = elaborate(parse("(1: Int@2)"))
-    assert(Nil.implyTyEq(typed.ty.get, TInt.at(Dyn)))
+    assert(Nil |= (typed.ty.get === TInt.at(Dyn)))
     assertEquals(pretty.expr(typed),
       "lift[2](1)")
     assertEquals(run("run((1: Int@2))"), Value.VNum(1))
@@ -209,14 +209,14 @@ class ElabTest extends FunSuite:
   test("explicit function lifting preserves its component types") {
     val typed = elaborate(parse("lift[2](fun(x: Int@2) => x)"))
     assertEquals(pretty.expr(typed), "fun@2(x: Int @ 2): Int @ 2 => x")
-    assert(Nil.implyTyEq(typed.ty.get, TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
+    assert(Nil |= (typed.ty.get === TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
     assertEquals(run("run(lift[2](fun(x: Int@2) => x))(3)"), Value.VNum(3))
   }
 
   test("symbolic lifting preserves concrete component stages") {
     val src = "sfun[a] => lift[a](fun(x: Code[Int]) => x)"
     val typed = elaborate(parse(src))
-    assert(Nil.implyTyEq(typed.ty.get,
+    assert(Nil |= (typed.ty.get ===
       TForallSt("a", TFun(TInt.at(Dyn), TInt.at(Dyn)).at(SVar("a")), Nil, SVar("a"))))
     assertEquals(pretty.expr(typed),
       "sfun[$s0] => fun@$s0(x: Int @ 2): Int @ 2 => x")
@@ -227,7 +227,7 @@ class ElabTest extends FunSuite:
   test("let preserves its body type") {
     {
       val typed = elaborate(parse("let x = 1 in lift[2](2)"))
-      assert(Nil.implyTyEq(typed.ty.get, TInt.at(Dyn)))
+      assert(Nil |= (typed.ty.get === TInt.at(Dyn)))
       assertEquals(pretty.expr(typed),
         "let x = 1 in lift[2](2)")
       assertEquals(run("run(let x = 1 in lift[2](2))"), Value.VNum(2))
@@ -251,7 +251,7 @@ class ElabTest extends FunSuite:
   test("conditionals preserve a common function base type") {
     val src = "if true then fun@2(x: Code[Int]) => x else fun(x: Code[Int]) => x"
     val typed = elaborate(parse(src))
-    assert(Nil.implyTyEq(typed.ty.get, TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
+    assert(Nil |= (typed.ty.get === TFun(TInt.at(Dyn), TInt.at(Dyn)).at(Dyn)))
     assertEquals(pretty.expr(typed),
       "if true then fun@2(x: Int @ 2): Int @ 2 => x else let $s0 (x: Int @ 2): Int @ 2 = x in fun@2($s1: Int @ 2): Int @ 2 => $s0 $s1")
     assertEquals(run(s"run(($src)(3))"), Value.VNum(3))
@@ -490,14 +490,14 @@ class ElabTest extends FunSuite:
     {
       val src = "!@2(ref@2(lift[2](1)))"
       val typed = elaborate(parse(src))
-      assert(Nil.implyTyEq(typed.ty.get, TInt.at(Dyn)))
+      assert(Nil |= (typed.ty.get === TInt.at(Dyn)))
       assertEquals(pretty.expr(typed), "!@2 ref@2(lift[2](1))")
       assertEquals(run(s"run($src)"), Value.VNum(1))
     }
     {
       val src = "!@1(ref@1(lift[2](1)))"
       val typed = elaborate(parse(src))
-      assert(Nil.implyTyEq(typed.ty.get, TInt.at(Dyn)))
+      assert(Nil |= (typed.ty.get === TInt.at(Dyn)))
       assertEquals(pretty.expr(typed), "! ref(lift[2](1))")
       assertEquals(run(s"run($src)"), Value.VNum(1))
     }
@@ -540,7 +540,7 @@ class ElabTest extends FunSuite:
     val typed = elaborate(parse(s"(($src): Int ->[2] Code[Int])"))
     assertEquals(pretty.expr(typed),
       "let $s0 (x: Int @ 2): Int = 7 in lift[1](fun($s1: Int): Int @ 2 => lift[2]($s0 (lift[2]($s1))))")
-    assert(Nil.implyTyEq(typed.ty.get, expected.at()))
+    assert(Nil |= (typed.ty.get === expected.at()))
     assertEquals(instar.interp.eval(ERun(EApp(typed, ENum(3), Some(Sta))))._1,
       Value.VNum(7))
     val lifted = elaborate(parse(s"(($src): Code[Int -> Int])"))
@@ -591,7 +591,7 @@ class ElabTest extends FunSuite:
     val typed = elaborate(parse(staged))
     assertEquals(pretty.expr(typed),
       "(run((sfun[$s0] => fun@$s0(x: Int @ 2): Int @ 2 => x)[2])) 3")
-    assert(Nil.implyTyEq(typed.ty.get, TInt.at()))
+    assert(Nil |= (typed.ty.get === TInt.at()))
     assertEquals(run(staged), Value.VNum(3))
     val ascribed = "run((lift[2](1): Int@2))"
     assertEquals(pretty.expr(elaborate(parse(ascribed))),
@@ -620,7 +620,7 @@ class ElabTest extends FunSuite:
     assertEquals(pretty.expr(captured),
       "sfun[$s0] => fun(f: forall[s]. forall[t: s <= t]. Int @ s -> Int @ t): forall[t: $s0 <= t]. Int @ $s0 -> " +
       "Int @ t => f[$s0]")
-    assert(Nil.implyTyEq(captured.ty.get, expected))
+    assert(Nil |= (captured.ty.get === expected))
 
   }
 
@@ -663,7 +663,7 @@ class ElabTest extends FunSuite:
     val typed = elaborate(parse(src))
     assertEquals(pretty.expr(typed), "letrec f[$s0] = lift[$s0](7) in f")
     val checked = typeCheck(typed)
-    assert(Nil.implyTyEq(checked.ty.get, typed.ty.get))
+    assert(Nil |= (checked.ty.get === typed.ty.get))
   }
 
   test("coerce primitives") {
@@ -911,7 +911,7 @@ class CoreTypingTest extends FunSuite:
     }
     {
       val typed = typeCheck(parse("sfun[s] => fun(x: Int@s) => x +@s lift[s](1)"))
-      assert(Nil.implyTyEq(typed.ty.get,
+      assert(Nil |= (typed.ty.get ===
         TForallSt("s", TFun(TInt.at(Stage.SVar("s")), TInt.at(Stage.SVar("s")), Stage.SVar("s")))))
       assertEquals(pretty.expr(typed), "sfun[$s0] => fun(x: Int @ $s0) => x +@$s0 lift[$s0](1)")
     }
@@ -990,7 +990,7 @@ class CoreTypingTest extends FunSuite:
     assertEquals(pretty.expr(elaborated),
       "let $s0 (x: Int @ 2): Int @ 2 = x in lift[1](fun($s1: Int): Int @ 2 => $s0 (lift[2]($s1)))")
     val typed = typeCheck(elaborated)
-    assert(Nil.implyTyEq(typed.ty.get, TFun(TInt, TInt.at(Dyn), Dyn)))
+    assert(Nil |= (typed.ty.get === TFun(TInt, TInt.at(Dyn), Dyn)))
     assertEquals(pretty.expr(typed),
       "let $s0 (x: Int @ 2): Int @ 2 = x in lift[1](fun($s1: Int): Int @ 2 => $s0 (lift[2]($s1)))")
   }

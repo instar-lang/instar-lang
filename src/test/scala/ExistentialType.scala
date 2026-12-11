@@ -46,7 +46,7 @@ class ExistentialTypeTest extends FunSuite:
       unpack [T, x] = p in (pack [T, x] : exists[B]. B)
     """
     val checked = typeCheck(parse(src))
-    assert(Nil.implyTyEq(checked.ty.get, parseType("exists[S]. S")))
+    assert(Nil |= (checked.ty.get === parseType("exists[S]. S")))
     assertEquals(eval(checked)._1, Value.VPack(Value.VNum(42)))
   }
 

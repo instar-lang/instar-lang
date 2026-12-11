@@ -207,18 +207,18 @@ object WF:
         WF(ctx, arg)
         WF(ctx, ret)
         WF(ctx, effect, true)
-        ctx.constraints.assertStLeq(st, arg.stage)
-        ctx.constraints.assertStLeq(st, ret.stage)
-        assert((StageConstraint(Dyn, st) :: ctx.constraints).implyStEq(effect, Pure),
+        assert(ctx.constraints |= (st <= arg.stage))
+        assert(ctx.constraints |= (st <= ret.stage))
+        assert(((Dyn <= st) :: ctx.constraints) |= (effect === Pure),
           "a stage-2 function must have a pure latent effect")
       case TRef(inner) =>
         WF(ctx, inner)
-        ctx.constraints.assertStLeq(st, inner.stage)
+        assert(ctx.constraints |= (st <= inner.stage))
       case TArr(elem) =>
         WF(ctx, elem)
-        ctx.constraints.assertStLeq(st, elem.stage)
+        assert(ctx.constraints |= (st <= elem.stage))
       case TForallSt(s, body, constraints, effect) =>
-        assert(ctx.constraints.implyStEq(st, Sta), "stage abstractions must be at stage 1")
+        assert(ctx.constraints |= (st === Sta), "stage abstractions must be at stage 1")
         if ctx.containsStVar(s) then
           val fresh = Counter.fresh
           val inner = ctx + (fresh, constraints.subst(s -> SVar(fresh)))
@@ -230,11 +230,11 @@ object WF:
           WF(inner, effect, true)
       case TVar(typeVar) => assert(ctx.tyEnv.contains(typeVar), s"unbound type variable `$typeVar`")
       case TForallTy(typeVar, body, effect) =>
-        assert(ctx.constraints.implyStEq(st, Sta), "type abstractions must be at stage 1")
+        assert(ctx.constraints |= (st === Sta), "type abstractions must be at stage 1")
         WF(ctx + typeVar, body)
         WF(ctx, effect, true)
       case TCon(name, args) =>
-        assert(ctx.constraints.implyStEq(st, Sta), "ADTs are available only at stage 1")
+        assert(ctx.constraints |= (st === Sta), "ADTs are available only at stage 1")
         val params = ctx.tyDefs.find(_.name == name).getOrElse(fail(s"unknown data type `$name`")).params
         assert(params.size == args.size, s"data type `$name` expects ${params.size} arguments")
         params.zip(args).foreach {
@@ -243,23 +243,23 @@ object WF:
           case (param, _) => fail(s"wrong kind of argument for `$param` in `$name`")
         }
       case TExistsTy(typeVar, body) =>
-        assert(ctx.constraints.implyStEq(st, Sta), "existential packages must be at stage 1")
+        assert(ctx.constraints |= (st === Sta), "existential packages must be at stage 1")
         WF(ctx + typeVar, body)
       case TAt(_, _) => fail("unexpected outer type annotation")
 
 class TypeChecker(mode: Mode):
   def coerce(ctx: Ctx, expr: Expr, expected: Type): Expr =
     val from = expr.ty.get
-    if ctx.constraints.implyTyEq(from, expected) then expr.withType(expected)
+    if ctx.constraints |= (from === expected) then expr.withType(expected)
     else (from.base, expected.base) match
       case (TInt, TInt) | (TFloat, TFloat) | (TBool, TBool) | (TUnit, TUnit) =>
-        ctx.constraints.assertStLeq(from.stage, expected.stage)
+        assert(ctx.constraints |= (from.stage <= expected.stage))
         ELift(expr, expected.stage).withType(expected,
           expr.effect | (expected.stage ? (Pure, from.stage ? (CodeGen, Pure))))
       case (TFun(fromArg, fromRet, fromEffect), TFun(toArg, toRet, toEffect)) =>
-        ctx.constraints.assertStLeq(from.stage, expected.stage)
-        ctx.constraints.assertStLeq(expected.stage, toArg.stage)
-        ctx.constraints.assertStLeq(expected.stage, toRet.stage)
+        assert(ctx.constraints |= (from.stage <= expected.stage))
+        assert(ctx.constraints |= (expected.stage <= toArg.stage))
+        assert(ctx.constraints |= (expected.stage <= toRet.stage))
         val f = Counter.fresh
         val x = Counter.fresh
         val inner = ctx + (f -> from) + (x -> toArg)
@@ -267,7 +267,7 @@ class TypeChecker(mode: Mode):
         val call = EApp(EVar(f).withType(from), arg, Some(from.stage)).withType(fromRet, arg.effect | fromEffect | from.stage)
         val body = coerce(inner, call, toRet)
         val bodyEffect = body.effect
-        ctx.constraints.assertStLeq((expected.stage ? (bodyEffect, Pure)), toEffect)
+        assert(ctx.constraints |= ((expected.stage ? (bodyEffect, Pure)) <= toEffect))
         val latent = bodyEffect | toEffect
         val lam = ELam(x, Some(toArg), body.withType(toRet, latent), Some(toRet)).withType(TFun(toArg, toRet, latent))
         val lifted = ELift(lam, expected.stage).withType(expected, expected.stage)
@@ -278,12 +278,12 @@ class TypeChecker(mode: Mode):
         val stage = SVar(fresh)
         val cs = targetCs.subst(t -> stage)
         val inner = ctx + (f -> from) + (fresh, cs)
-        constraints.subst(s -> stage).foreach(c => inner.constraints.assertStLeq(c.lower, c.upper))
+        assert(inner.constraints |= constraints.subst(s -> stage))
         val sourceEffect = Stage.substitute(effect, s, stage)
         val expectedEffect = Stage.substitute(targetEffect, t, stage)
         val call = ESApp(EVar(f).withType(from), stage).withType(body.subst(s -> stage), sourceEffect)
         val converted = coerce(inner, call, target.subst(t -> stage))
-        inner.constraints.assertStLeq(converted.effect, expectedEffect)
+        assert(inner.constraints |= (converted.effect <= expectedEffect))
         converted.withType(converted.ty.get, expectedEffect)
         val lam = ESLam(fresh, converted, cs).withType(TForallSt(fresh, converted.ty.get, cs, expectedEffect))
         ELet(f, expr, lam).withType(expected, expr.effect | Pure)
@@ -304,7 +304,7 @@ class TypeChecker(mode: Mode):
       mode match
         case Mode.Elab => coerce(ctx, typed, expected)
         case Mode.Core =>
-          assert(ctx.constraints.implyTyEq(typed.ty.get, expected),
+          assert(ctx.constraints |= (typed.ty.get === expected),
             s"type mismatch: found ${typed.ty.get}, expected $expected")
           typed
 
@@ -328,16 +328,16 @@ class TypeChecker(mode: Mode):
       case ESApp(e, st) =>
         WF(ctx, st)
         val typed = infer(ctx, e)
-        ctx.constraints.assertStLeq(typed.ty.get.stage, Sta)
+        assert(ctx.constraints |= (typed.ty.get.stage <= Sta))
         typed.ty.get.base match
           case TForallSt(s, body, constraints, effect) =>
-            constraints.subst(s -> st).foreach(c => ctx.constraints.assertStLeq(c.lower, c.upper))
+            assert(ctx.constraints |= constraints.subst(s -> st))
             ESApp(typed, st).withType(body.subst(s -> st),
               typed.effect | Stage.substitute(effect, s, st))
           case other => fail(s"expected a stage-polymorphic type, found $other")
       case ERun(e) =>
         val typed = infer(Ctx(), e)
-        assert(Nil.implyStEq(typed.ty.get.stage, Dyn), s"`run` expects stage 2, found ${typed.ty.get}")
+        assert(Nil |= (typed.ty.get.stage === Dyn), s"`run` expects stage 2, found ${typed.ty.get}")
         ERun(typed).withType(typed.ty.get.erase)
       case EPack(_, _) => fail("pack requires an expected existential type")
       case EUnpack(typeVar, x, packed, body) =>
@@ -345,7 +345,7 @@ class TypeChecker(mode: Mode):
         val packageTy = typedPackage.ty.get
         packageTy.base match
           case TExistsTy(hidden, payloadTy) =>
-            ctx.constraints.assertStLeq(packageTy.stage, Sta)
+            assert(ctx.constraints |= (packageTy.stage <= Sta))
             val fresh = Counter.fresh
             val openedTy = payloadTy.subst(hidden -> TVar(fresh))
             val inner = (ctx + fresh) + (x -> openedTy)
@@ -357,7 +357,7 @@ class TypeChecker(mode: Mode):
       case ELoc(_) => fail("cannot type-check internal location expressions")
       case EIsApp(e) =>
         val typed = infer(ctx, e)
-        assert(ctx.constraints.implyStEq(typed.ty.get.stage, Dyn), "`isApp` expects stage 2")
+        assert(ctx.constraints |= (typed.ty.get.stage === Dyn), "`isApp` expects stage 2")
         EIsApp(typed).withType(TBool, typed.effect)
       case ECBNApp(e1, e2) =>
         val typedFun = infer(ctx, e1)
@@ -403,7 +403,7 @@ class TypeChecker(mode: Mode):
         WF(ctx, st)
         val typedFun = infer(ctx, fn)
         val funTy = typedFun.ty.get
-        assert(ctx.constraints.implyStEq(funTy.stage, st),
+        assert(ctx.constraints |= (funTy.stage === st),
           s"function stage ${funTy.stage} does not match application stage $st")
         funTy.base match
           case TFun(arg, ret, effect) =>
@@ -428,7 +428,7 @@ class TypeChecker(mode: Mode):
         val left = mode match
           case Mode.Elab => coerce(ctx, typed, arg)
           case Mode.Core =>
-            assert(ctx.constraints.implyTyEq(typed.ty.get, arg), s"expected $arg, found ${typed.ty.get}")
+            assert(ctx.constraints |= (typed.ty.get === arg), s"expected $arg, found ${typed.ty.get}")
             typed
         val right = check(ctx, rhs, arg)
         EBinOp(op, left, right, Some(st)).withType(ret, left.effect | right.effect | st)
@@ -449,52 +449,52 @@ class TypeChecker(mode: Mode):
         val operand = mode match
           case Mode.Elab => coerce(ctx, typed, arg)
           case Mode.Core =>
-            assert(ctx.constraints.implyTyEq(typed.ty.get, arg), s"expected $arg, found ${typed.ty.get}")
+            assert(ctx.constraints |= (typed.ty.get === arg), s"expected $arg, found ${typed.ty.get}")
             typed
         EUnaryOp(op, operand, Some(st)).withType(ret, operand.effect | st)
       case ELift(operand, st) =>
         val typed = infer(ctx, operand)
         val ty = typed.ty.get
         WF(ctx, st)
-        ctx.constraints.assertStLeq(ty.stage, st)
+        assert(ctx.constraints |= (ty.stage <= st))
         val targetTy = ty.base match
           case TInt | TFloat | TBool | TUnit => ty.at(st)
           case TFun(arg, ret, effect) =>
-            ctx.constraints.assertStLeq(st, arg.stage)
-            ctx.constraints.assertStLeq(st, ret.stage)
+            assert(ctx.constraints |= (st <= arg.stage))
+            assert(ctx.constraints |= (st <= ret.stage))
             TFun(arg, ret, st ? (effect, Pure)).at(st)
           case _ => fail(s"cannot lift type $ty to $st")
         val lifted = ELift(typed, st).withType(targetTy, st ? (typed.effect, ty.stage ? (CodeGen, typed.effect)))
         mode match
           case Mode.Core => lifted
-          case Mode.Elab => if ctx.constraints.implyTyEq(ty, targetTy) then typed else lifted
+          case Mode.Elab => if ctx.constraints |= (ty === targetTy) then typed else lifted
       case ELetRec(f, rhsExpr, inExpr, None) if mode == Mode.Elab =>
         rhsExpr match
           case EAscribe(rhs, ty) =>
             WF(ctx, ty)
-            assert(ctx.constraints.implyStEq(ty.stage, Sta), "surface recursion must be at stage 1")
+            assert(ctx.constraints |= (ty.stage === Sta), "surface recursion must be at stage 1")
             val recursive = ctx + (f -> ty)
             val delayed = (rhs, ty.base) match
               case (ELam(x, Some(argAnn), body, retAnn), TFun(arg, ret, effect)) =>
                 WF(ctx, argAnn)
-                assert(ctx.constraints.implyTyEq(argAnn, arg), "recursive parameter type does not match its annotation")
+                assert(ctx.constraints |= (argAnn === arg), "recursive parameter type does not match its annotation")
                 val inner = recursive + (x -> arg)
                 val typed = retAnn match
                   case Some(annotation) =>
                     WF(ctx, annotation)
                     coerce(inner, check(inner, body, annotation), ret)
                   case None => check(inner, body, ret)
-                ctx.constraints.assertStLeq(typed.effect, effect)
+                assert(ctx.constraints |= (typed.effect <= effect))
                 ELam(x, Some(arg), typed.withType(ret, effect), Some(ret)).withType(ty)
               case (lam: ESLam, TForallSt(t, target, targetCs, effect)) =>
                 val ESLam(s, body, constraints) = freshenStageBinder(lam)
                 val cs = targetCs.subst(t -> SVar(s))
-                assert(ctx.constraints.implyCsEq(constraints, cs), "recursive stage constraints do not match its annotation")
+                assert(ctx.constraints |= (constraints === cs), "recursive stage constraints do not match its annotation")
                 val inner = recursive + (s, constraints)
                 val ret = target.subst(t -> SVar(s))
                 val latent = Stage.substitute(effect, t, SVar(s))
                 val typed = check(inner, body, ret)
-                inner.constraints.assertStLeq(typed.effect, latent)
+                assert(inner.constraints |= (typed.effect <= latent))
                 ESLam(s, typed.withType(ret, latent), constraints).withType(ty)
               case _ => fail("surface recursion requires a function or stage abstraction")
             val body = infer(recursive, inExpr)
@@ -507,7 +507,7 @@ class TypeChecker(mode: Mode):
           case ELam(_, Some(arg), _, Some(ret)) => TFun(arg, ret)
           case _ => fail(s"core recursive binding `$f` needs a type annotation"))
         WF(ctx, rhsTy)
-        assert(ctx.constraints.implyStEq(rhsTy.stage, st), s"letrec stage $st does not match recursive type $rhsTy")
+        assert(ctx.constraints |= (rhsTy.stage === st), s"letrec stage $st does not match recursive type $rhsTy")
         rhsTy.base match
           case _: TFun | _: TForallSt => ()
           case _ => fail(s"letrec requires a function or stage-polymorphic type, found $rhsTy")
@@ -518,14 +518,14 @@ class TypeChecker(mode: Mode):
             val actual = typed.ty.get
             val bounded = (actual.base, rhsTy.base) match
               case (TFun(arg, ret, effect), TFun(_, _, bound)) =>
-                ctx.constraints.assertStLeq(effect, bound)
+                assert(ctx.constraints |= (effect <= bound))
                 TFun(arg, ret, bound).at(actual.stage)
               case (TForallSt(s, result, cs, effect), TForallSt(t, _, _, bound)) =>
                 val bodyBound = Stage.substitute(bound, t, SVar(s))
-                (ctx.constraints ++ cs).assertStLeq(effect, bodyBound)
+                assert((ctx.constraints ++ cs) |= (effect <= bodyBound))
                 TForallSt(s, result, cs, bodyBound).at(actual.stage)
               case _ => actual
-            assert(ctx.constraints.implyTyEq(bounded, rhsTy),
+            assert(ctx.constraints |= (bounded === rhsTy),
               s"type mismatch: found $actual, expected $rhsTy")
             typed.withType(rhsTy)
           case _ => check(recursive, rhsExpr, rhsTy)
@@ -543,7 +543,7 @@ class TypeChecker(mode: Mode):
         val condStage = cond.ty.get.stage
         val thn = infer(ctx, thenExpr)
         val resultTy = thn.ty.get
-        ctx.constraints.assertStLeq(condStage, resultTy.stage)
+        assert(ctx.constraints |= (condStage <= resultTy.stage))
         val els = check(ctx, elseExpr, resultTy)
         ECond(cond, thn, els, Some(condStage)).withType(resultTy,
           cond.effect | thn.effect | els.effect | condStage)
@@ -552,7 +552,7 @@ class TypeChecker(mode: Mode):
         val cond = check(ctx, condition, TBool.at(st))
         val thn = infer(ctx, thenExpr)
         val els = check(ctx, elseExpr, thn.ty.get)
-        ctx.constraints.assertStLeq(st, thn.ty.get.stage)
+        assert(ctx.constraints |= (st <= thn.ty.get.stage))
         ECond(cond, thn, els, Some(st)).withType(thn.ty.get,
           st ? (cond.effect | thn.effect | els.effect, CodeGen))
       case ECond(_, _, _, None) =>
@@ -563,7 +563,7 @@ class TypeChecker(mode: Mode):
         val st = stage.getOrElse(Sta)
         WF(ctx, st)
         val typed = infer(ctx, operand)
-        ctx.constraints.assertStLeq(st, typed.ty.get.stage)
+        assert(ctx.constraints |= (st <= typed.ty.get.stage))
         EAlloc(typed, Some(st)).withType(TRef(typed.ty.get).at(st), typed.effect | st)
       case EDeref(_, None) if mode == Mode.Core =>
         fail("core dereferences require an explicit stage")
@@ -572,7 +572,7 @@ class TypeChecker(mode: Mode):
         WF(ctx, st)
         val typed = infer(ctx, operand)
         val ty = typed.ty.get
-        assert(ctx.constraints.implyStEq(ty.stage, st), s"reference stage ${ty.stage} does not match dereference stage $st")
+        assert(ctx.constraints |= (ty.stage === st), s"reference stage ${ty.stage} does not match dereference stage $st")
         ty.base match
           case TRef(elem) => EDeref(typed, Some(st)).withType(elem, typed.effect | st)
           case _ => fail(s"`!` expects a reference, found $ty")
@@ -583,7 +583,7 @@ class TypeChecker(mode: Mode):
         WF(ctx, st)
         val typed = infer(ctx, ref)
         val ty = typed.ty.get
-        assert(ctx.constraints.implyStEq(ty.stage, st), s"reference stage ${ty.stage} does not match assignment stage $st")
+        assert(ctx.constraints |= (ty.stage === st), s"reference stage ${ty.stage} does not match assignment stage $st")
         ty.base match
           case TRef(elem) =>
             val rhs = check(ctx, value, elem)
@@ -601,14 +601,14 @@ class TypeChecker(mode: Mode):
         val st = stage.getOrElse(length.ty.get.stage)
         assert(length.ty.get.base == TInt, s"array size must be an integer, found ${length.ty.get}")
         val value = infer(ctx, init)
-        ctx.constraints.assertStLeq(st, value.ty.get.stage)
+        assert(ctx.constraints |= (st <= value.ty.get.stage))
         EArrAlloc(length, value, Some(st)).withType(TArr(value.ty.get).at(st), length.effect | value.effect | st)
       case EArrGet(array, index, stage) =>
         val a = infer(ctx, array)
         val ty = a.ty.get
         val st = stage.getOrElse(ty.stage)
         WF(ctx, st)
-        assert(ctx.constraints.implyStEq(st, ty.stage), s"array stage ${ty.stage} does not match get stage $st")
+        assert(ctx.constraints |= (st === ty.stage), s"array stage ${ty.stage} does not match get stage $st")
         ty.base match
           case TArr(elem) =>
             val i = check(ctx, index, TInt.at(st))
@@ -619,7 +619,7 @@ class TypeChecker(mode: Mode):
         val ty = a.ty.get
         val st = stage.getOrElse(ty.stage)
         WF(ctx, st)
-        assert(ctx.constraints.implyStEq(st, ty.stage), s"array stage ${ty.stage} does not match set stage $st")
+        assert(ctx.constraints |= (st === ty.stage), s"array stage ${ty.stage} does not match set stage $st")
         ty.base match
           case TArr(elem) =>
             val i = check(ctx, index, TInt.at(st))
@@ -631,7 +631,7 @@ class TypeChecker(mode: Mode):
         val ty = a.ty.get
         val st = stage.getOrElse(ty.stage)
         WF(ctx, st)
-        assert(ctx.constraints.implyStEq(st, ty.stage), s"array stage ${ty.stage} does not match len stage $st")
+        assert(ctx.constraints |= (st === ty.stage), s"array stage ${ty.stage} does not match len stage $st")
         ty.base match
           case TArr(_) => EArrLen(a, Some(st)).withType(TInt.at(st), a.effect | st)
           case _ => fail(s"`len` expects an array, found $ty")
@@ -649,7 +649,7 @@ class TypeChecker(mode: Mode):
       case ETApp(e, arg) =>
         WF(ctx, arg)
         val typed = infer(ctx, e)
-        ctx.constraints.assertStLeq(typed.ty.get.stage, Sta)
+        assert(ctx.constraints |= (typed.ty.get.stage <= Sta))
         typed.ty.get.base match
           case TForallTy(typeVar, body, effect) =>
             val result = body.subst(typeVar -> arg)
@@ -690,7 +690,7 @@ class TypeChecker(mode: Mode):
         ECon(name, typeArgs, checkedArgs).withType(resultTy, argsEffect)
       case EMatch(scrutinee, cases) =>
         val typed = infer(ctx, scrutinee)
-        assert(ctx.constraints.implyStEq(typed.ty.get.stage, Sta), "matching requires a stage-1 data value")
+        assert(ctx.constraints |= (typed.ty.get.stage === Sta), "matching requires a stage-1 data value")
         val (owner, args) = typed.ty.get.base match
           case TCon(name, types) => (name, types)
           case other => fail(s"matching requires a data type, found $other")
@@ -721,7 +721,7 @@ class TypeChecker(mode: Mode):
   def inferProgram(expr: Expr): Expr =
     Counter.reset()
     val typed = infer(Ctx(), expr)
-    assert(Nil.implyStLeq(typed.effect, typed.ty.get.stage),
+    assert(Nil |= (typed.effect <= typed.ty.get.stage),
       "top-level result stage is incompatible with the inferred effect")
     typed
 

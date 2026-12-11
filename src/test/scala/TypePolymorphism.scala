@@ -22,7 +22,7 @@ class TypePolymorphismTest extends FunSuite:
     val typed = elaborate(parse("(tfun[T] => lift[2](1): forall[T] =>[2] Int@2)[Int]"))
     assertEquals(pretty.expr(typed), "(tfun[$s0] => lift[2](1))[Int]")
     assertEquals(typed.ty, Some(TInt.at(Dyn)))
-    assert(Nil.implyStEq(typed.effect, Dyn))
+    assert(Nil |= (typed.effect === Dyn))
     Opt.disableAll
     assertEquals(eval(ERun(typed))._1, Value.VNum(1))
   }
@@ -31,14 +31,14 @@ class TypePolymorphismTest extends FunSuite:
     val typed = elaborate(parse("sfun[s] => (tfun[T] => sfun[s] => fun(x: T) => x)[Int@s]"))
     assertEquals(pretty.expr(typed),
       "sfun[$s0] => (tfun[$s1] => sfun[$s2] => fun(x: $s1): $s1 => x)[Int @ $s0]")
-    assert(Nil.implyTyEq(typed.ty.get, parseType("forall[s]. forall[t]. Int@s -> Int@s")))
+    assert(Nil |= (typed.ty.get === parseType("forall[s]. forall[t]. Int@s -> Int@s")))
   }
 
   test("type instantiation avoids capturing a shadowed type binder") {
     val typed = elaborate(parse("tfun[T] => (tfun[U] => tfun[T] => fun(x: U) => x)[T]"))
     assertEquals(pretty.expr(typed),
       "tfun[$s0] => (tfun[$s1, $s2] => fun(x: $s1): $s1 => x)[$s0]")
-    assert(Nil.implyTyEq(typed.ty.get, parseType("forall[T]. forall[V]. T -> T")))
+    assert(Nil |= (typed.ty.get === parseType("forall[T]. forall[V]. T -> T")))
   }
 
   test("a shadowing type lambda preserves the outer parameter type") {

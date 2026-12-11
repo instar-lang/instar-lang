@@ -8,56 +8,69 @@ import Subst.subst
 object StageConstraints:
   type Assignment = Map[String, Int]
 
+  extension (left: Stage)
+    infix def <=(right: Stage): StageConstraint =
+      StageConstraint(left, right)
+
+    infix def ===(right: Stage): List[StageConstraint] =
+      List(left <= right, right <= left)
+
+  extension (left: Type)
+    infix def ===(right: Type): (Type, Type) = (left, right)
+
   extension (constraints: List[StageConstraint])
-    def implyStLeq(lower: Stage, upper: Stage): Boolean =
-      val variables = (constraints.flatMap(c => Stage.variables(c.lower) ++ Stage.variables(c.upper)) ++
-        Stage.variables(lower) ++ Stage.variables(upper)).distinct.sorted
+    infix def ===(other: List[StageConstraint]): (List[StageConstraint], List[StageConstraint]) =
+      (constraints, other)
+
+    infix def |=(claim: StageConstraint): Boolean =
+      val variables = (claim :: constraints)
+        .flatMap(c => Stage.variables(c.lower) ++ Stage.variables(c.upper)).distinct.sorted
       val satisfyingAssignments = allAssignments(variables).filter { assignment =>
-        constraints.forall(constraint => satisfies(assignment, constraint))
+        constraints.forall(c => satisfies(assignment, c))
       }
-      satisfyingAssignments.forall { assignment =>
-        satisfies(assignment, StageConstraint(lower, upper))
-      }
+      satisfyingAssignments.forall(assignment => satisfies(assignment, claim))
 
-    def implyStEq(a: Stage, b: Stage): Boolean =
-      constraints.implyStLeq(a, b) && constraints.implyStLeq(b, a)
+    infix def |=(claims: List[StageConstraint]): Boolean =
+      claims.forall(claim => constraints |= claim)
 
-    def assertStLeq(lower: Stage, upper: Stage): Unit =
-      assert(constraints.implyStLeq(lower, upper),
-        s"stage constraint $lower <= $upper is not entailed")
+    infix def |=(claim: Product2[List[StageConstraint], List[StageConstraint]]): Boolean =
+      constraints.|=(claim._1, claim._2)
 
-    def implyCsEq(a: List[StageConstraint], b: List[StageConstraint]): Boolean =
-      a.forall(c => (constraints ++ b).implyStLeq(c.lower, c.upper)) &&
-        b.forall(c => (constraints ++ a).implyStLeq(c.lower, c.upper))
+    def |=(left: List[StageConstraint], right: List[StageConstraint]): Boolean =
+      ((constraints ++ left) |= right) && ((constraints ++ right) |= left)
 
-    def implyTyEq(left: Type, right: Type): Boolean =
-      if !constraints.implyStEq(left.stage, right.stage) then false
+    infix def |=(claim: (Type, Type)): Boolean =
+      val (left, right) = claim
+      if !(constraints |= (left.stage === right.stage)) then false
       else (left.base, right.base) match
         case (TUnit, TUnit) | (TInt, TInt) | (TFloat, TFloat) | (TBool, TBool) => true
         case (TFun(la, lb, le), TFun(ra, rb, re)) =>
-          constraints.implyTyEq(la, ra) && constraints.implyTyEq(lb, rb) && constraints.implyStEq(le, re)
-        case (TRef(a), TRef(b)) => constraints.implyTyEq(a, b)
-        case (TArr(a), TArr(b)) => constraints.implyTyEq(a, b)
+          (constraints |= (la === ra)) && (constraints |= (lb === rb)) && (constraints |= (le === re))
+        case (TRef(a), TRef(b)) => constraints |= (a === b)
+        case (TArr(a), TArr(b)) => constraints |= (a === b)
         case (TVar(a), TVar(b)) => a == b
         case (TCon(a, xs), TCon(b, ys)) =>
           a == b && xs.size == ys.size && xs.zip(ys).forall {
-            case (x: Stage, y: Stage) => constraints.implyStEq(x, y)
-            case (x: Type, y: Type) => constraints.implyTyEq(x, y)
+            case (x: Stage, y: Stage) => constraints |= (x === y)
+            case (x: Type, y: Type) => constraints |= (x === y)
             case _ => false
           }
         case (TForallTy(leftTypeVar, a, ae), TForallTy(rightTypeVar, b, be)) =>
           val fresh = TVar(Counter.fresh)
-          constraints.implyTyEq(a.subst(leftTypeVar -> fresh), b.subst(rightTypeVar -> fresh)) && constraints.implyStEq(ae, be)
+          (constraints |= (a.subst(leftTypeVar -> fresh) === b.subst(rightTypeVar -> fresh))) && (constraints |= (ae === be))
         case (TExistsTy(leftTypeVar, a), TExistsTy(rightTypeVar, b)) =>
           val fresh = TVar(Counter.fresh)
-          constraints.implyTyEq(a.subst(leftTypeVar -> fresh), b.subst(rightTypeVar -> fresh))
+          constraints |= (a.subst(leftTypeVar -> fresh) === b.subst(rightTypeVar -> fresh))
         case (TForallSt(s1, a, ac, ae), TForallSt(s2, b, bc, be)) =>
           val fresh = Counter.fresh
           val ac1 = ac.subst(s1 -> SVar(fresh))
           val bc1 = bc.subst(s2 -> SVar(fresh))
-          constraints.implyCsEq(ac1, bc1) &&
-            (constraints ++ ac1).implyTyEq(a.subst(s1 -> SVar(fresh)), b.subst(s2 -> SVar(fresh))) &&
-            (constraints ++ ac1).implyStEq(Stage.substitute(ae, s1, SVar(fresh)), Stage.substitute(be, s2, SVar(fresh)))
+          val inner = constraints ++ ac1
+          val leftEffect = Stage.substitute(ae, s1, SVar(fresh))
+          val rightEffect = Stage.substitute(be, s2, SVar(fresh))
+          (constraints |= (ac1 === bc1)) &&
+            (inner |= (a.subst(s1 -> SVar(fresh)) === b.subst(s2 -> SVar(fresh)))) &&
+            (inner |= (leftEffect === rightEffect))
         case _ => false
 
   def allAssignments(variables: List[String]): Iterator[Assignment] = variables match
