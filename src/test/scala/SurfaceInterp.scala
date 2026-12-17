@@ -33,7 +33,6 @@ trait SurfaceBase extends munit.FunSuite {
       case EAscribe(e1, _) => normalizeExpr(e1)
       case EFix(f, e1, st) => EFix(f, normalizeExpr(e1), st)
       case ELoc(l) => ELoc(l)
-      case EIsApp(e1) => EIsApp(normalizeExpr(e1))
       case ECBNApp(e1, e2) => ECBNApp(normalizeExpr(e1), normalizeExpr(e2))
 
   private def normalizeValue(v: Value): String =
@@ -45,41 +44,13 @@ trait SurfaceBase extends munit.FunSuite {
       case VSClo(st, body, ρ, ς) => s"VSClo($st,${normalizeExpr(body)},$ρ,$ς)"
       case VClo(x, _, body, _, ρ, ς) => s"VClo($x,${normalizeExpr(body)},$ρ,$ς)"
       case VBNClo(x, _, body, _, ρ, ς) => s"VBNClo($x,${normalizeExpr(body)},$ρ,$ς)"
+      case VNode(id) => s"VNode($id)"
       case VCode(t) => s"VCode(${normalizeExpr(t)})"
       case VThunk(e, ρ, ς) => s"VThunk(${normalizeExpr(e)},$ρ,$ς)"
 
-  protected def testEvalSurface(src: String, expected: Value, opt: Set[String] = Set()): Unit =
-    Opt.disableAll
-    Opt.enable(opt.toSeq*)
+  protected def testEvalSurface(src: String, expected: Value): Unit =
     val (value, _) = eval(parse(src))
     assertEquals(normalizeValue(value), normalizeValue(expected))
-}
-
-class Inspection extends SurfaceBase {
-  test("is-app-1") {
-    val src = """
-    let app = lift[2](fun(x: Int @ 2) => x)(lift[2](42))@2 in
-    if isApp(app) then lift[2](true) else lift[2](false)
-    """
-    testEvalSurface(src,
-      VCode(
-        ELet("x1", ELam("x0", None, EVar("x0"), None),
-          ELet("x2", EApp(EVar("x1"), ENum(42), Sta), EBool(true)))))
-  }
-
-  test("is-app-2") {
-    testEvalSurface("isApp(lift[2](42))", VBool(false))
-  }
-
-  test("is-app-conflict") {
-    val src = "lift[2](isApp(lift[2](fun(x: Int @ 2) => x)(lift[2](42))@2))"
-    testEvalSurface(src,
-      VCode(
-        ELet("x1", ELam("x0", None, EVar("x0"), None),
-          ELet("x2", EApp(EVar("x1"), ENum(42), Sta), EBool(true)))),
-      Set("dce"))
-    testEvalSurface(src, VCode(EBool(false)), Set("fun-inline", "dce"))
-  }
 }
 
 class Core extends SurfaceBase {
@@ -167,13 +138,12 @@ class Core extends SurfaceBase {
     testEvalSurface(runtimeSrc, VNum(8))
     testEvalSurface(codeSrc,
       VCode(
-        ELet("x4",
+        ELet("x3",
           ELam("x0", None,
-            ELet("x1", EBinOp("*", EVar("x0"), ENum(1), Sta),
-              ELet("x2", EBinOp("*", EVar("x0"), EVar("x1"), Sta),
-                ELet("x3", EBinOp("*", EVar("x0"), EVar("x2"), Sta), EVar("x3")))),
+            ELet("x1", EBinOp("*", EVar("x0"), EVar("x0"), Sta),
+              ELet("x2", EBinOp("*", EVar("x0"), EVar("x1"), Sta), EVar("x2"))),
             None),
-          EVar("x4"))))
+          EVar("x3"))))
   }
 
   test("rec-imp-stage-poly") {
@@ -302,307 +272,18 @@ class Core extends SurfaceBase {
   }
 }
 
-class CoreOpt extends SurfaceBase {
-  private def vcode(e: Expr): Value = VCode(e)
-
-  private val add2LamSrc = "lift[2](fun(y: Int @ 2) => y +@2 lift[2](2))"
-
-  test("opt-rewriting-1") {
-    val src = "let x = lift[2](1) +@2 lift[2](2) in let y = lift[2](1) +@2 lift[2](2) in x *@2 y"
-    testEvalSurface(src, vcode(ENum(9)), Set("rewriting"))
+class EGraphSurfaceTest extends SurfaceBase {
+  test("commuted sums share a binding in the generated body") {
+    val src = "fun@2(x: Int @ 2) => (x +@2 lift[2](1)) *@2 (lift[2](1) +@2 x)"
+    val body = ELet("x1", EBinOp1("+", EVar("x0"), ENum(1)),
+      ELet("x2", EBinOp1("*", EVar("x1"), EVar("x1")), EVar("x2")))
+    testEvalSurface(src, VCode(ELet("x3", ELam("x0", None, body, None), EVar("x3"))))
   }
 
-  test("opt-rewriting-2") {
-    val src = "lift[2](fun(z: Int @ 2) => let x = z +@2 lift[2](2) in let y = lift[2](1) +@2 lift[2](2) in x *@2 y)"
-    testEvalSurface(src,
-      vcode(
-        ELet("x3",
-          ELam("x0", None,
-            ELet("x1", EBinOp("+", EVar("x0"), ENum(2), Sta),
-              ELet("x2", EBinOp("*", EVar("x1"), ENum(3), Sta), EVar("x2"))),
-            None),
-          EVar("x3"))),
-      Set("rewriting"))
-  }
-
-  test("opt-dce") {
-    val src = "lift[2](fun(y: Int @ 2) => let z = y +@2 lift[2](2) in y)"
-    testEvalSurface(src,
-      vcode(ELet("x2", ELam("x0", None, EVar("x0"), None), EVar("x2"))),
-      Set("dce"))
-  }
-
-  test("opt-no-let-lam") {
-    val src = s"$add2LamSrc(lift[2](3))@2"
-    testEvalSurface(src,
-      vcode(
-        ELet("x2",
-          EApp(ELam("x0", None, ELet("x1", EBinOp("+", EVar("x0"), ENum(2), Sta), EVar("x1")), None), ENum(3), Sta),
-          EVar("x2"))),
-      Set("no-let-lam"))
-  }
-
-  test("opt-app-inline-1") {
-    val src = s"$add2LamSrc(lift[2](3))@2"
-    testEvalSurface(src,
-      vcode(ELet("x2", EBinOp("+", ENum(3), ENum(2), Sta), EVar("x2"))),
-      Set("fun-inline", "no-let-lam"))
-  }
-
-  test("opt-app-inline-2") {
-    val src = s"$add2LamSrc(lift[2](3))@2"
-    testEvalSurface(src,
-      vcode(ELet("x3", EBinOp("+", ENum(3), ENum(2), Sta), EVar("x3"))),
-      Set("fun-inline", "dce"))
-  }
-
-  test("opt-app-inline-3") {
-    val src = "lift[2](fun(z: Code[Int -> Int]) => z(lift[2](3))@2)"
-    testEvalSurface(src,
-      vcode(
-        ELet("x2",
-          ELam("x0", None,
-            ELet("x1", EApp(EVar("x0"), ENum(3), Sta), EVar("x1")),
-            None),
-          EVar("x2"))),
-      Set("fun-inline"))
-  }
-
-  test("opt-app-inline-4") {
-    val src = """
-      let a = lift[2](42) +@2 lift[2](42) in
-      lift[2](fun(z: Int @ 2) =>
-        let f = lift[2](fun(z: Int @ 2) =>
-          let x = z +@2 a in
-          let y = lift[2](1) +@2 lift[2](2) in
-          x *@2 y)
-        in f(z)@2)
-    """
-    testEvalSurface(src,
-      vcode(
-        ELet("x0", EBinOp("+", ENum(42), ENum(42), Sta),
-          ELet("x10",
-            ELam("x1", None,
-              ELet("x6",
-                ELam("x2", None,
-                  ELet("x3", EBinOp("+", EVar("x2"), EVar("x0"), Sta),
-                    ELet("x4", EBinOp("+", ENum(1), ENum(2), Sta),
-                      ELet("x5", EBinOp("*", EVar("x3"), EVar("x4"), Sta), EVar("x5")))),
-                  None),
-                ELet("x7", EBinOp("+", EVar("x1"), EVar("x0"), Sta),
-                  ELet("x8", EBinOp("+", ENum(1), ENum(2), Sta),
-                    ELet("x9", EBinOp("*", EVar("x7"), EVar("x8"), Sta), EVar("x9"))))),
-              None),
-            EVar("x10")))),
-      Set("fun-inline"))
-  }
-
-  test("opt-app-inline-nested-1") {
-    val src = """
-      let f1 = lift[2](fun(y: Int @ 2) => y +@2 lift[2](2)) in
-      let f2 = lift[2](fun(z: Int @ 2) => f1(z)@2) in
-      f2(lift[2](3))@2
-    """
-    testEvalSurface(src,
-      vcode(ELet("x6", EBinOp("+", ENum(3), ENum(2), Sta), EVar("x6"))),
-      Set("fun-inline", "dce"))
-  }
-
-  test("opt-app-inline-cse") {
-    val src = """
-      let f1 = lift[2](fun(y: Int @ 2) =>
-        (lift[2](42) *@2 lift[2](100)) +@2 (y +@2 lift[2](2))) in
-      let r = f1(lift[2](3))@2 in
-      let a = lift[2](42) *@2 lift[2](100) in
-      r /@2 a
-    """
-
-    testEvalSurface(src,
-      vcode(
-        ELet("x4",
-          ELam("x0", None,
-            ELet("x1", EBinOp("*", ENum(42), ENum(100), Sta),
-              ELet("x2", EBinOp("+", EVar("x0"), ENum(2), Sta),
-                ELet("x3", EBinOp("+", EVar("x1"), EVar("x2"), Sta), EVar("x3")))),
-            None),
-          ELet("x5", EApp(EVar("x4"), ENum(3), Sta),
-            ELet("x6", EBinOp("*", ENum(42), ENum(100), Sta),
-              ELet("x7", EBinOp("/", EVar("x5"), EVar("x6"), Sta), EVar("x7")))))),
-      Set())
-
-    testEvalSurface(src,
-      vcode(
-        ELet("x4",
-          ELam("x0", None,
-            ELet("x1", EBinOp("*", ENum(42), ENum(100), Sta),
-              ELet("x2", EBinOp("+", EVar("x0"), ENum(2), Sta),
-                ELet("x3", EBinOp("+", EVar("x1"), EVar("x2"), Sta), EVar("x3")))),
-            None),
-          ELet("x5", EBinOp("*", ENum(42), ENum(100), Sta),
-            ELet("x6", EBinOp("+", ENum(3), ENum(2), Sta),
-              ELet("x7", EBinOp("+", EVar("x5"), EVar("x6"), Sta),
-                ELet("x8", EBinOp("*", ENum(42), ENum(100), Sta),
-                  ELet("x9", EBinOp("/", EVar("x7"), EVar("x8"), Sta), EVar("x9")))))))),
-      Set("fun-inline"))
-
-    testEvalSurface(src,
-      vcode(
-        ELet("x4",
-          ELam("x0", None,
-            ELet("x1", EBinOp("*", ENum(42), ENum(100), Sta),
-              ELet("x2", EBinOp("+", EVar("x0"), ENum(2), Sta),
-                ELet("x3", EBinOp("+", EVar("x1"), EVar("x2"), Sta), EVar("x3")))),
-            None),
-          ELet("x5", EBinOp("*", ENum(42), ENum(100), Sta),
-            ELet("x6", EBinOp("+", ENum(3), ENum(2), Sta),
-              ELet("x7", EBinOp("+", EVar("x5"), EVar("x6"), Sta),
-                ELet("x8", EBinOp("/", EVar("x7"), EVar("x5"), Sta), EVar("x8"))))))),
-      Set("fun-inline", "cse"))
-
-    testEvalSurface(src,
-      vcode(
-        ELet("x5", EBinOp("*", ENum(42), ENum(100), Sta),
-          ELet("x6", EBinOp("+", ENum(3), ENum(2), Sta),
-            ELet("x7", EBinOp("+", EVar("x5"), EVar("x6"), Sta),
-              ELet("x8", EBinOp("/", EVar("x7"), EVar("x5"), Sta), EVar("x8")))))),
-      Set("fun-inline", "cse", "dce"))
-
-    testEvalSurface(src,
-      vcode(
-        ELet("x3",
-          ELam("x0", None,
-            ELet("x1", EBinOp("+", EVar("x0"), ENum(2), Sta),
-              ELet("x2", EBinOp("+", ENum(4200), EVar("x1"), Sta), EVar("x2"))),
-            None),
-          ENum(1))),
-      Set("fun-inline", "cse", "rewriting"))
-
-    testEvalSurface(src, vcode(ENum(1)), Set("fun-inline", "cse", "rewriting", "dce"))
-  }
-
-  test("cse-1") {
+  test("the e-graph shares identical pure computations") {
     val src = "(lift[2](2) *@2 lift[2](3)) +@2 (lift[2](2) *@2 lift[2](3))"
-    testEvalSurface(src,
-      vcode(ELet("x0", EBinOp("*", ENum(2), ENum(3), Sta),
-        ELet("x1", EBinOp("+", EVar("x0"), EVar("x0"), Sta), EVar("x1")))),
-      Set("cse"))
-  }
-
-  test("cse-2") {
-    val src = "((lift[2](2) *@2 lift[2](3)) +@2 (lift[2](2) *@2 lift[2](3))) /@2 ((lift[2](2) *@2 lift[2](3)) +@2 (lift[2](2) *@2 lift[2](3)))"
-    testEvalSurface(src,
-      vcode(
-        ELet("x0", EBinOp("*", ENum(2), ENum(3), Sta),
-          ELet("x1", EBinOp("+", EVar("x0"), EVar("x0"), Sta),
-            ELet("x2", EBinOp("/", EVar("x1"), EVar("x1"), Sta), EVar("x2"))))),
-      Set("cse"))
-  }
-
-  test("cse-lam-1") {
-    val src = """
-      let f = lift[2](fun(y: Int @ 2) =>
-        let z1 = lift[2](2) *@2 lift[2](3) in
-        let z2 = lift[2](2) *@2 lift[2](3) in
-        y +@2 z2) in
-      let x1 = lift[2](2) *@2 lift[2](3) in
-      f(lift[2](3))@2
-    """
-    testEvalSurface(src,
-      vcode(
-        ELet("x3",
-          ELam("x0", None,
-            ELet("x1", EBinOp("*", ENum(2), ENum(3), Sta),
-              ELet("x2", EBinOp("+", EVar("x0"), EVar("x1"), Sta), EVar("x2"))),
-            None),
-          ELet("x4", EBinOp("*", ENum(2), ENum(3), Sta),
-            ELet("x5", EApp(EVar("x3"), ENum(3), Sta), EVar("x5"))))),
-      Set("cse"))
-  }
-
-  test("cse-lam-2") {
-    val src = """
-      let x1 = lift[2](2) *@2 lift[2](3) in
-      let f = lift[2](fun(y: Int @ 2) =>
-        let z1 = lift[2](2) *@2 lift[2](3) in
-        let z2 = lift[2](2) *@2 lift[2](3) in
-        y +@2 z2) in
-      f(lift[2](3))@2
-    """
-    testEvalSurface(src,
-      vcode(
-        ELet("x0", EBinOp("*", ENum(2), ENum(3), Sta),
-          ELet("x3",
-            ELam("x1", None,
-              ELet("x2", EBinOp("+", EVar("x1"), EVar("x0"), Sta), EVar("x2")),
-              None),
-            ELet("x4", EApp(EVar("x3"), ENum(3), Sta), EVar("x4"))))),
-      Set("cse"))
-  }
-
-  test("cse-cond-1") {
-    val src = "if@2 lift[2](1) ==@2 lift[2](2) then lift[2](2) *@2 lift[2](3) else lift[2](2) *@2 lift[2](3)"
-    testEvalSurface(src,
-      vcode(
-        ELet("x0", EBinOp("==", ENum(1), ENum(2), Sta),
-          ELet("x3",
-            ECond(EVar("x0"),
-              ELet("x1", EBinOp("*", ENum(2), ENum(3), Sta), EVar("x1")),
-              ELet("x2", EBinOp("*", ENum(2), ENum(3), Sta), EVar("x2")),
-              Sta),
-            EVar("x3")))),
-      Set("cse"))
-  }
-
-  test("cse-cond-2") {
-    val src = "let x0 = lift[2](2) *@2 lift[2](3) in if@2 lift[2](1) ==@2 lift[2](2) then lift[2](2) *@2 lift[2](3) else lift[2](2) *@2 lift[2](3)"
-    testEvalSurface(src,
-      vcode(
-        ELet("x0", EBinOp("*", ENum(2), ENum(3), Sta),
-          ELet("x1", EBinOp("==", ENum(1), ENum(2), Sta),
-            ELet("x2", ECond(EVar("x1"), EVar("x0"), EVar("x0"), Sta), EVar("x2"))))),
-      Set("cse"))
-  }
-
-  test("cond-simp-1") {
-    val src1 = "if@2 lift[2](1) ==@2 lift[2](2) then lift[2](3) *@2 lift[2](4) else lift[2](4) *@2 lift[2](5)"
-    val src2 = "if@2 lift[2](2) ==@2 lift[2](2) then lift[2](3) *@2 lift[2](4) else lift[2](4) *@2 lift[2](5)"
-    testEvalSurface(src1, vcode(ENum(20)), Set("rewriting", "simp-cond"))
-    testEvalSurface(src2, vcode(ENum(12)), Set("rewriting", "simp-cond"))
-  }
-
-  test("cond-simp-2") {
-    val src1 = """
-      lift[2](fun(y: Int @ 2) =>
-        let z1 = lift[2](2) *@2 lift[2](3) in
-        if@2 z1 ==@2 lift[2](6)
-        then y *@2 lift[2](4)
-        else y *@2 (y +@2 lift[2](4)))
-    """
-    val src2 = """
-      lift[2](fun(y: Int @ 2) =>
-        let z1 = lift[2](2) *@2 lift[2](3) in
-        if@2 z1 ==@2 lift[2](7)
-        then y *@2 lift[2](4)
-        else y *@2 (y +@2 lift[2](4)))
-    """
-
-    testEvalSurface(src1,
-      vcode(
-        ELet("x5",
-          ELam("x0", None,
-            ELet("x4", EBinOp("*", EVar("x0"), ENum(4), Sta), EVar("x4")),
-            None),
-          EVar("x5"))),
-      Set("rewriting", "simp-cond"))
-
-    testEvalSurface(src2,
-      vcode(
-        ELet("x6",
-          ELam("x0", None,
-            ELet("x4", EBinOp("+", EVar("x0"), ENum(4), Sta),
-              ELet("x5", EBinOp("*", EVar("x0"), EVar("x4"), Sta), EVar("x5"))),
-            None),
-          EVar("x6"))),
-      Set("rewriting", "simp-cond"))
+    testEvalSurface(src, VCode(
+      ELet("x0", EBinOp1("*", ENum(2), ENum(3)),
+        ELet("x1", EBinOp1("+", EVar("x0"), EVar("x0")), EVar("x1")))))
   }
 }

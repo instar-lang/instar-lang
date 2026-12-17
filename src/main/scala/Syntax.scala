@@ -42,33 +42,15 @@ enum Expr:
   case EFix(f: String, e: Expr, st: Option[Stage])
   // Experimental:
   case ELoc(l: Loc)
-  // Extend the language to allow programmers to inspect code values
-  case EIsApp(e: Expr)
   case ECBNApp(e1: Expr, e2: Expr)
 
 val Sta = Stage.SNum(1)
 val Dyn = Stage.SNum(2)
 
 extension (e: Expr)
-  def isPure: Boolean =
-    e match
-      case EUnit | ENum(_) | EBool(_) | EVar(_) => true
-      case ESLam(_, _) | ELam(_, _, _, _) | EBNLam(_, _, _, _) => true
-      case EBinOp(_, _, _, _) | EUnaryOp(_, _, _) => true
-      case ESApp(_, _) | EApp(_, _, _) => false
-      case ELift(t, _) => false
-      case EAlloc(_, _) | EDeref(_, _) | EAssign(_, _, _) => false
-      case ERun(t) => t.isPure
-      case ELet(_, rhs, body) => rhs.isPure && body.isPure
-      case ELetRec(_, rhs, body) => rhs.isPure && body.isPure
-      case ECond(e1, e2, e3, _) => e1.isPure && e2.isPure && e3.isPure
-      case EAscribe(e, _) => e.isPure
-      case EFix(_, e, _) => e.isPure
-      case _ => false
-
   def freeVar: Set[String] =
     e match
-      case EUnit | ENum(_) | EBool(_) => Set()
+      case EUnit | ENum(_) | EBool(_) | ELoc(_) => Set()
       case EVar(x) => Set(x)
       case ESLam(x, body) => body.freeVar
       case ESApp(e, _) => e.freeVar
@@ -87,34 +69,6 @@ extension (e: Expr)
       case EAssign(e1, e2, _) => e1.freeVar ++ e2.freeVar
       case EAscribe(e, _) => e.freeVar
       case EFix(f, e, _) => e.freeVar - f
-
-  // We only use this function to substitute the binding variable with the argument (which is always a pure, atomic expression),
-  // and all variables after reflect are distinct, so we do not need to consider variable capture here.
-  def subst(from: String, to: Expr): Expr =
-    e match
-      case EUnit | ENum(_) | EBool(_) => e
-      case EVar(x) => if x == from then to else e
-      case ESLam(x, body) => ESLam(x, body.subst(from, to))
-      case ESApp(e, st) => ESApp(e.subst(from, to), st)
-      case ELam(x, argTy, body, retTy) =>
-        ELam(x, argTy, body.subst(from, to), retTy)
-      case EApp(e1, e2, st) => EApp(e1.subst(from, to), e2.subst(from, to), st)
-      case ELift(t, s) => ELift(t.subst(from, to), s)
-      case ERun(t) => ERun(t.subst(from, to))
-      case ELet(x, rhs, body) =>
-        ELet(x, rhs.subst(from, to), body.subst(from, to))
-      case ELetRec(f, rhs, body) =>
-        ELetRec(f, rhs.subst(from, to), body.subst(from, to))
-      case ECond(e1, e2, e3, s) =>
-        ECond(e1.subst(from, to), e2.subst(from, to), e3.subst(from, to), s)
-      case EBinOp(op, e1, e2, s) => EBinOp(op, e1.subst(from, to), e2.subst(from, to), s)
-      case EUnaryOp(op, e, s) => EUnaryOp(op, e.subst(from, to), s)
-      case EAlloc(e, s) => EAlloc(e.subst(from, to), s)
-      case EDeref(e, s) => EDeref(e.subst(from, to), s)
-      case EAssign(e1, e2, s) => EAssign(e1.subst(from, to), e2.subst(from, to), s)
-      case EAscribe(e, asTy) => EAscribe(e.subst(from, to), asTy)
-      case EFix(f, e, s) =>
-        EFix(f, e.subst(from, to), s)
 
 given Conversion[Stage, Option[Stage]] = Some(_)
 

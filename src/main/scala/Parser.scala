@@ -47,7 +47,6 @@ object Lexer:
     case Else
     case Ref
     case Assign
-    case IsApp
     case Forall
     case Run
     case EOF
@@ -70,7 +69,6 @@ object Lexer:
     "then" -> Kind.Then,
     "else" -> Kind.Else,
     "ref" -> Kind.Ref,
-    "isApp" -> Kind.IsApp,
     "forall" -> Kind.Forall,
     "run" -> Kind.Run,
   )
@@ -445,7 +443,7 @@ private case class Parser(tokens: Vector[Token]):
 
   private def canStartJuxtapositionArg(kind: Kind): Boolean =
     kind match
-      case Kind.IntLit | Kind.True | Kind.False | Kind.Identifier | Kind.Lift | Kind.Ref | Kind.IsApp | Kind.Run => true
+      case Kind.IntLit | Kind.True | Kind.False | Kind.Identifier | Kind.Lift | Kind.Ref | Kind.Run => true
       case _ => false
 
   private def parsePrimary(): Expr =
@@ -464,8 +462,6 @@ private case class Parser(tokens: Vector[Token]):
         parseLift()
       case Kind.Ref =>
         parseRef()
-      case Kind.IsApp =>
-        parseIsApp()
       case Kind.Run =>
         parseRun()
       case Kind.LParen =>
@@ -488,13 +484,6 @@ private case class Parser(tokens: Vector[Token]):
     val expr = parseExpr()
     expect(Kind.RParen, "`)`")
     EAlloc(expr, stage)
-
-  private def parseIsApp(): Expr =
-    expect(Kind.IsApp, "`isApp`")
-    expect(Kind.LParen, "`(`")
-    val expr = parseExpr()
-    expect(Kind.RParen, "`)`")
-    EIsApp(expr)
 
   private def parseRun(): Expr =
     expect(Kind.Run, "`run`")
@@ -581,7 +570,7 @@ private case class Parser(tokens: Vector[Token]):
       case ("Ref", None) =>
         fail("`Ref` must be applied as `Ref[T]`")
       case _ =>
-        fail(s"Unsupported type constructor `$name` for CoreEffOpt")
+        fail(s"Unsupported type constructor `$name`")
 
   private def parseOptionalTypeAnnotation(): Option[Type] =
     if at(Kind.Colon) then

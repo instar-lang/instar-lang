@@ -200,12 +200,6 @@ private def infer(ctx: Ctx, expr: Expr): Expr =
 
     // Experimental:
 
-    case EIsApp(e) =>
-      val typedE = infer(ctx, e)
-      typedE.ty.getOrElse(fail("internal error: isApp argument is missing a type")) match
-        case TCode(_) => EIsApp(typedE).withType(TBool)
-        case other => fail(s"`isApp` expects `Code[T]`, found $other")
-
     case ECBNApp(e1, e2) =>
       val typedFun = infer(ctx, e1)
       typedFun.ty.getOrElse(fail("internal error: call-by-name application head is missing a type")) match

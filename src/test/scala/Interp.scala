@@ -2,727 +2,659 @@ package instar.interp
 
 import instar.syntax.*
 import instar.syntax.given
-import instar.egg.Egg
 import Stage.*
 import Expr.*
 import Type.*
 import Value.*
 
 trait Base extends munit.FunSuite {
-  def testEval(e: Expr, str: String, opt: Set[String] = Set()): Unit =
-    Opt.disableAll
-    Opt.enable(opt.toSeq: _*)
+  def testEval(e: Expr, str: String): Unit =
     val (v, _) = eval(e)
     assertEquals(v.toString, str)
 }
 
-class Playground extends Base {
-  test("cbn") {
-    val e1 = ECBNApp(ELam("x", None, EBinOp("+", EVar("x"), EVar("x"), Dyn), None),
-             EBinOp2("*", ENum2(21), ENum2(2)))
-    testEval(e1, """
-    VCode(
-      ELet(x0,EBinOp(*,ENum(21),ENum(2),Some(SNum(1))),
-      ELet(x1,EBinOp(*,ENum(21),ENum(2),Some(SNum(1))),
-      ELet(x2,EBinOp(+,EVar(x0),EVar(x1),Some(SNum(1))),EVar(x2)))))
-     """.stripMargin.replaceAll("\n", "").replaceAll(" ", ""))
+class EGraphStagingTest extends munit.FunSuite {
+  import instar.egg.*
+  import instar.egg.ENode.*
 
-    val e2 = EApp1(ELam("x", None, EBinOp("+", EVar("x"), EVar("x"), Dyn), None),
-             EBinOp2("*", ENum2(21), ENum2(2)))
-    testEval(e2, "VCode(ELet(x0,EBinOp(*,ENum(21),ENum(2),Some(SNum(1))),ELet(x1,EBinOp(+,EVar(x0),EVar(x0),Some(SNum(1))),EVar(x1))))")
+  val identityMCont: MCont = (v, σ) => (v, σ)
+
+  test("reflectEgg passes the new e-class ID and graph to its continuation") {
+    instar.Counter.clear
+    val (a, g1) = add(empty, Var("a"))
+    val (one, g2) = add(g1, Num(1))
+    val sum = BinOp("+", a, one)
+    val store: Store = Map(0 -> VNum(7))
+    val result = reflectEgg(sum, store, Egg(g2), {
+      case (VNode(id), σ, egg, γ) =>
+        assertEquals(id, 2)
+        assertEquals(egg.eg.classes(id).toList, List(sum))
+        assertEquals(add(egg.eg, sum), (id, egg.eg))
+        assert(egg.cache.isEmpty)
+        assert(γ eq identityMCont)
+        γ(VNode(id), σ)
+    }, identityMCont)
+    assertEquals(result, (VNode(2), store))
+    assertEquals(instar.Counter.x, 0)
   }
 
-  test("cbn-lam") {
-    val e1 = EApp(EBNLam("x", None, EBinOp("+", EVar("x"), EVar("x"), Dyn), None),
-             EBinOp2("*", ENum2(21), ENum2(2)), Sta)
-    testEval(e1, """
-    VCode(
-      ELet(x0,EBinOp(*,ENum(21),ENum(2),Some(SNum(1))),
-      ELet(x1,EBinOp(*,ENum(21),ENum(2),Some(SNum(1))),
-      ELet(x2,EBinOp(+,EVar(x0),EVar(x1),Some(SNum(1))),EVar(x2)))))
-     """.stripMargin.replaceAll("\n", "").replaceAll(" ", ""))
-
-    val e2 = EApp1(ELam("x", None, EBinOp("+", EVar("x"), EVar("x"), Dyn), None),
-             EBinOp2("*", ENum2(21), ENum2(2)))
-    testEval(e2, "VCode(ELet(x0,EBinOp(*,ENum(21),ENum(2),Some(SNum(1))),ELet(x1,EBinOp(+,EVar(x0),EVar(x0),Some(SNum(1))),EVar(x1))))")
+  test("eval inserts one let for an allocation and registers its result variable") {
+    val e = EAlloc2(ENum2(1))
+    val k: Cont = {
+      case (VNode(id), σ, egg, γ) =>
+        val EVar(x) = egg.lookup(id).get
+        assertEquals(egg.eg.memo.keySet, Set[ENode](Num(1), Var(x)))
+        assertEquals(egg.eg.memo(Var(x)), id)
+        γ(VCode(EDeref1(EVar(x))), σ.updated(0, VNum(7)))
+    }
+    val (VCode(t), σ1) = eval(e, Map(), Map(), Map(), Egg(), k, identityMCont)
+    val ELet(x, init, body) = t
+    assertEquals(init, EAlloc1(ENum(1)))
+    assertEquals(body, EDeref1(EVar(x)))
+    assertEquals(σ1(0), VNum(7))
   }
 
+  test("reflectEggCode binds an existing e-class without adding a variable node") {
+    val (x, g1) = add(empty, Var("x"))
+    val (one, g2) = add(g1, Num(1))
+    val (sum, g3) = add(g2, BinOp("+", x, one))
+    val (alias, g4) = add(g3, BinOp("+", one, x))
+    val eg = union(g4, sum, alias)
+
+    val k: Cont = {
+      case (VNode(id), σ, egg, γ) =>
+        assertEquals(id, alias)
+        assertEquals(egg.eg, eg)
+        assertEquals(egg.cache.keySet, Set(find(eg, sum)))
+        γ(VCode(egg.lookup(id).get), σ)
+    }
+    val (VCode(t), _) = reflectEggCode(alias, Map(), Egg(eg), k, identityMCont)
+    val ELet(name, rhs, result) = t
+    assertEquals(rhs, EBinOp1("+", EVar("x"), ENum(1)))
+    assertEquals(result, EVar(name))
+  }
+
+  test("lookup returns atoms and leaves unbound computations unresolved") {
+    val (x, g1) = add(empty, Var("x"))
+    val (neg, eg) = add(g1, UnaryOp("-", x))
+    val egg = Egg(eg)
+
+    assertEquals(egg.lookup(x), Some(EVar("x")))
+    assertEquals(egg.lookup(neg), None)
+    assertEquals(egg.toExpr(neg), EUnaryOp1("-", EVar("x")))
+  }
+
+  test("toExpr resolves a merged ID and reuses its bound child") {
+    val (x, g1) = add(empty, Var("x"))
+    val (one, g2) = add(g1, Num(1))
+    val (sum, g3) = add(g2, BinOp("+", x, one))
+    val (square, g4) = add(g3, BinOp("*", sum, sum))
+    val (zero, g5) = add(g4, Num(0))
+    val (alias, g6) = add(g5, BinOp("+", square, zero))
+    val eg = union(g6, alias, square)
+
+    val k = commit { case (VCode(result), σ, egg, γ) =>
+      val boundSum = egg.cache(sum)
+      assertEquals(egg.toExpr(square), EBinOp1("*", boundSum, boundSum))
+      assertEquals(result, egg.cache(find(egg.eg, square)))
+      assertEquals(egg.lookup(square), Some(result))
+      assertEquals(egg.lookup(alias), Some(result))
+      γ(VCode(result), σ)
+    }
+    k(VNode(square), Map(), Egg(eg), identityMCont)
+  }
+
+  test("materialize reflects a shared dependency once before its uses") {
+    val (x, g1) = add(empty, Var("x"))
+    val (one, g2) = add(g1, Num(1))
+    val (sum, g3) = add(g2, BinOp("+", x, one))
+    val (square, eg) = add(g3, BinOp("*", sum, sum))
+
+    val k = commit { case (VCode(result), σ, egg, γ) =>
+      assertEquals(egg.eg, saturate(eg))
+      assertEquals(egg.cache.keySet, Set(sum, square))
+      assertEquals(egg.idsToBind(square), Nil)
+      assertEquals(result, egg.cache(square))
+      γ(VCode(result), σ)
+    }
+    val (VCode(t), _) = k(VNode(square), Map(), Egg(eg), identityMCont)
+    val ELet(a, rhs1, ELet(b, rhs2, result)) = t
+    assertEquals(rhs1, EBinOp1("+", EVar("x"), ENum(1)))
+    assertEquals(rhs2, EBinOp1("*", EVar(a), EVar(a)))
+    assertEquals(result, EVar(b))
+  }
+
+  test("commit retains the saturated graph and binds only the requested e-class and its dependencies") {
+    val (x, g1) = add(empty, Var("x"))
+    val (one, g2) = add(g1, Num(1))
+    val (sum, g3) = add(g2, BinOp("+", x, one))
+    val (unused, eg) = add(g3, BinOp("-", x, one))
+    val store: Store = Map(0 -> VNum(7))
+    val k = commit { case (VCode(result), σ, egg, γ) =>
+      assertEquals(result, egg.cache(sum))
+      assertEquals(σ, store)
+      assertEquals(egg.eg, saturate(eg))
+      assertEquals(egg.cache.keySet, Set(sum))
+      assertEquals(add(egg.eg, BinOp("+", one, x)), (sum, egg.eg))
+      assert(egg.eg.classes.contains(unused))
+      assertEquals(egg.lookup(sum), Some(result))
+      γ(VCode(EUnaryOp1("-", result)), σ)
+    }
+    val (VCode(ELet(a, rhs, body)), σ) = k(VNode(sum), store, Egg(eg), identityMCont)
+    assertEquals(rhs, EBinOp1("+", EVar("x"), ENum(1)))
+    assertEquals(body, EUnaryOp1("-", EVar(a)))
+    assertEquals(σ, store)
+  }
+
+  test("commit resolves an expression simplified to a constant without inserting a let") {
+    val (x, g1) = add(empty, Var("x"))
+    val (zero, g2) = add(g1, Num(0))
+    val (product, eg) = add(g2, BinOp("*", x, zero))
+    val k = commit { case (VCode(result), σ, egg, γ) =>
+      assertEquals(result, ENum(0))
+      assert(egg.cache.isEmpty)
+      assert(γ eq identityMCont)
+      assertEquals(egg.lookup(product), Some(result))
+      γ(VCode(result), σ)
+    }
+    val (v, _) = k(VNode(product), Map(), Egg(eg), identityMCont)
+    assertEquals(v, VCode(ENum(0)))
+  }
+
+  test("reify forwards a static result without materializing unused arithmetic") {
+    instar.Counter.clear
+    val sum = EBinOp2("+", ENum2(2), ENum2(3))
+    val e = ELet("_", sum, ENum(7))
+    val finish: MCont = (v, σ) => (v, σ.updated(0, v))
+
+    val (v, σ) = reify(e, Map(), Map(), Map(), Egg(), finish)
+    assertEquals(v, VNum(7))
+    assertEquals(σ(0), VNum(7))
+    assertEquals(instar.Counter.x, 0)
+  }
+
+  test("a nested lambda leaves the outer meta-continuation for reification") {
+    val finish: MCont = (v, σ) =>
+      val VNum(calls) = σ(0)
+      assertEquals(calls, 0)
+      (v, σ.updated(0, VNum(calls + 1)))
+
+    val e = ELift2(ELam("x", None, EAlloc2(EVar("x")), None))
+    val (VCode(t), σ1) = reify(e, Map(), Map(), Map(0 -> VNum(0)), Egg(), finish)
+    assertEquals(σ1(0), VNum(1))
+    assertEquals(eval(EDeref1(EApp1(t, ENum(7))))._1, VNum(7))
+  }
+
+  test("allocation commits its operand and leaves unrelated arithmetic unbound") {
+    val sum = EBinOp2("+", ENum2(2), ENum2(3))
+    val unused = EBinOp2("-", ENum2(2), ENum2(3))
+    val e = ELet("_", unused, EAlloc2(sum))
+    val (VCode(t), _) = eval(e, Map(), Map(), Map(), Egg(), {
+      case (VNode(id), σ, egg, γ) =>
+        val EVar(x) = egg.cache(id)
+        assertEquals(egg.eg.classes(id).head, Var(x))
+        val memo = egg.eg.memo
+        val difference = memo(BinOp("-", memo(Num(2)), memo(Num(3))))
+        assert(!egg.cache.contains(difference))
+        γ(VCode(EVar(x)), σ)
+    }, identityMCont)
+    val ELet(a, rhs, ELet(r, alloc, result)) = t
+    assertEquals(rhs, EBinOp1("+", ENum(2), ENum(3)))
+    assertEquals(alloc, EAlloc1(EVar(a)))
+    assertEquals(result, EVar(r))
+  }
+
+  test("application commits the function before evaluating the argument") {
+    val fn = ELift2(ELam("x", None, EVar("x"), None))
+    val arg = ELet("_", EAlloc2(ENum2(0)), EBinOp2("+", ENum2(2), ENum2(3)))
+    val (VCode(t), _) = eval(EApp2(fn, arg))
+    val ELet(f, _: ELam, ELet(_, alloc, ELet(a, sum, ELet(y, call, result)))) = t
+    assertEquals(alloc, EAlloc1(ENum(0)))
+    assertEquals(sum, EBinOp1("+", ENum(2), ENum(3)))
+    assertEquals(call, EApp1(EVar(f), EVar(a)))
+    assertEquals(result, EVar(y))
+    assertEquals(eval(t)._1, VNum(5))
+  }
+
+  test("assignment commits the reference before evaluating the right-hand side") {
+    val ref = ELift2(EAlloc1(ENum(0)))
+    val value = ELet("_", EAlloc2(ENum2(1)), ENum2(7))
+    val e = EAssign2(ref, value)
+    val (VCode(t), _) = eval(e)
+    val ELet(x, loc, ELet(_, alloc, ELet(y, write, result))) = t
+    assertEquals(loc, ELoc(0))
+    assertEquals(alloc, EAlloc1(ENum(1)))
+    assertEquals(write, EAssign1(EVar(x), ENum(7)))
+    assertEquals(result, EVar(y))
+    val (VUnit, σ) = eval(ERun(e))
+    assertEquals(σ(0), VNum(7))
+  }
+
+  test("division commits the left operand before evaluating the right operand") {
+    val left = EBinOp2("+", ENum2(2), ENum2(4))
+    val right = ELet("_", EAlloc2(ENum2(0)), ENum2(3))
+    val (VCode(t), _) = eval(EBinOp2("/", left, right))
+    val ELet(x, sum, ELet(_, alloc, ELet(y, division, result))) = t
+    assertEquals(sum, EBinOp1("+", ENum(2), ENum(4)))
+    assertEquals(alloc, EAlloc1(ENum(0)))
+    assertEquals(division, EBinOp1("/", EVar(x), ENum(3)))
+    assertEquals(result, EVar(y))
+    assertEquals(eval(t)._1, VNum(2))
+  }
+
+  test("division shares a single binding for equivalent operands") {
+    val left = EBinOp2("+", ENum2(2), ENum2(3))
+    val right = EBinOp2("+", ENum2(3), ENum2(2))
+    val (VCode(t), _) = eval(EBinOp2("/", left, right))
+    val ELet(x, sum, ELet(y, division, result)) = t
+    assertEquals(sum, EBinOp1("+", ENum(2), ENum(3)))
+    assertEquals(division, EBinOp1("/", EVar(x), EVar(x)))
+    assertEquals(result, EVar(y))
+    assertEquals(eval(t)._1, VNum(1))
+  }
+
+  test("an effect result cannot reuse an existing variable in the graph") {
+    instar.Counter.clear
+    val (id, eg) = add(empty, Var("x0"))
+    val e = ELet("_", EAlloc2(ENum2(1)), EVar("x"))
+    val (VCode(t), _) = reify(e, Map("x" -> 0), Map(), Map(0 -> VNode(id)), Egg(eg), identityMCont)
+    val ELet(r, _: EAlloc, result) = t
+    assertNotEquals(r, "x0")
+    assertEquals(result, EVar("x0"))
+    assertEquals(t.freeVar, Set("x0"))
+  }
+
+  test("generated lambda and fix binders leave outer variables free") {
+    val lambda = ELift2(ELam("arg", None, EVar("outer"), None))
+    for (name, e) <- List("x0" -> lambda, "f0" -> EFix("f", lambda, Dyn)) do
+      instar.Counter.clear
+      val (id, eg) = add(empty, Var(name))
+      val (VCode(t), _) = reify(e, Map("outer" -> 0), Map(), Map(0 -> VNode(id)), Egg(eg), identityMCont)
+      assertEquals(t.freeVar, Set(name))
+  }
+
+  test("a later merge with zero preserves earlier uses of the literal") {
+    val difference = EBinOp2("-", ENum2(0), ENum2(2))
+    val zero = EBinOp2("*", ENum2(0), ENum2(3))
+    val (VCode(t), _) = eval(EBinOp2("-", difference, zero))
+    assert(t.freeVar.isEmpty)
+    assertEquals(eval(t)._1, VNum(-2))
+  }
+
+  test("reify simplifies the graph after reflection") {
+    val one = EBinOp2("+", ENum2(0), ENum2(1))
+    val e = EBinOp2("*", one, ENum2(42))
+    eval(e, Map(), Map(), Map(), Egg(), {
+      case (node @ VNode(id), σ, egg, γ) =>
+        val eg = egg.eg
+        val BinOp("*", sum, n) = eg.classes(id).head
+        assert(eg.classes(sum).head.isInstanceOf[ENode.BinOp])
+        assertEquals(eg.classes(n).head, Num(42))
+        γ(node, σ)
+    }, identityMCont)
+    assertEquals(eval(e)._1, VCode(ENum(42)))
+  }
+
+  test("reify preserves nested operands and the store") {
+    val (a, egg) = Egg().addNode(Var("a"))
+    val σ: Store = Map(0 -> VNum(7), 1 -> VNode(a))
+    val sum = EBinOp2("+", EVar("a"), ENum2(1))
+    val product = EBinOp2("*", sum, ENum2(2))
+    val (VCode(t), σ1) = reify(product, Map("a" -> 1), Map(), σ, egg, identityMCont)
+    val ELet(x, add, ELet(y, multiply, result)) = t
+    assertEquals(add, EBinOp1("+", EVar("a"), ENum(1)))
+    assertEquals(multiply, EBinOp1("*", EVar(x), ENum(2)))
+    assertEquals(result, EVar(y))
+    assertEquals(σ1, σ)
+  }
+
+  test("reify shares commuted operands in a lambda") {
+    val a = EBinOp2("+", EVar("x"), ENum2(1))
+    val b = EBinOp2("+", ENum2(1), EVar("x"))
+    val e = ELift2(ELam("x", None, EBinOp2("*", a, b), None))
+    val (VCode(t), _) = eval(e)
+    val ELet(_, ELam(_, _, body, _), _) = t
+    val ELet(x, _: EBinOp, ELet(y, product, result)) = body
+    assertEquals(product, EBinOp1("*", EVar(x), EVar(x)))
+    assertEquals(result, EVar(y))
+    assertEquals(eval(EApp1(t, ENum(3)))._1, VNum(16))
+  }
+
+  test("reify simplifies both the result and operands of a lambda body") {
+    def bodyOf(e: Expr): Expr =
+      val (VCode(ELet(_, ELam(_, _, body, _), _)), _) = eval(ELift2(ELam("x", None, e, None)))
+      body
+
+    assertEquals(bodyOf(EBinOp2("+", ENum2(0), EVar("x"))), EVar("x0"))
+    val one = EBinOp2("+", ENum2(1), ENum2(0))
+    assertEquals(bodyOf(EBinOp2("+", one, EVar("x"))),
+      ELet("x1", EBinOp1("+", ENum(1), EVar("x0")), EVar("x1")))
+  }
+
+  test("reify emits only the arithmetic reachable from the result") {
+    val sum = EBinOp2("+", ENum2(1), ENum2(2))
+    assertEquals(eval(ELet("_", sum, ENum2(42)))._1, VCode(ENum(42)))
+    assertEquals(eval(sum)._1, VCode(ELet("x0", EBinOp1("+", ENum(1), ENum(2)), EVar("x0"))))
+  }
+
+  test("a pure conditional contributes only its test and result variable to the outer e-graph") {
+    val branch = ECond2(EBool2(true), ENum2(1), ENum2(2))
+    val (VCode(t), _) = eval(branch, Map(), Map(), Map(), Egg(), {
+      case (VNode(id), σ, egg, γ) =>
+        val EVar(x) = egg.lookup(id).get
+        assertEquals(egg.eg.memo.keySet, Set[ENode](Bool(true), Var(x)))
+        γ(VCode(EVar(x)), σ)
+    }, identityMCont)
+    val ELet(x, rhs, result) = t
+    assertEquals(rhs, ECond1(EBool(true), ENum(1), ENum(2)))
+    assertEquals(result, EVar(x))
+  }
+
+  test("a conditional does not force the operands of a product simplified to zero") {
+    val sum = EBinOp2("+", EVar("x"), ENum2(1))
+    val product = EBinOp2("*", sum, ENum2(0))
+    val branch = ECond2(EBool2(true), EVar("b"), ENum2(7))
+    val body = ELet("b", product, branch)
+    val (VCode(t), _) = eval(ELift2(ELam("x", None, body, None)))
+    val ELet(_, ELam(_, _, code, _), _) = t
+    val ELet(y, rhs, result) = code
+    assertEquals(rhs, ECond1(EBool(true), ENum(0), ENum(7)))
+    assertEquals(result, EVar(y))
+  }
+
+  test("an unused reflected conditional keeps its binding and its dependencies") {
+    val sum = EBinOp2("+", ENum2(2), ENum2(3))
+    val cond = ECond2(EBinOp2(">", sum, ENum2(0)), ENum2(1), ENum2(2))
+    val (VCode(t), _) = eval(ELet("_", cond, ENum2(42)))
+    val ELet(a, add, ELet(c, test, ELet(_, branch, result))) = t
+    assertEquals(add, EBinOp1("+", ENum(2), ENum(3)))
+    assertEquals(test, EBinOp1(">", EVar(a), ENum(0)))
+    assertEquals(branch, ECond1(EVar(c), ENum(1), ENum(2)))
+    assertEquals(result, ENum(42))
+  }
+
+  test("an unused fix is reflected while an unused lambda stays in the e-graph") {
+    val lambda = ELift2(ELam("x", None, EVar("x"), None))
+    assertEquals(eval(ELet("_", lambda, ENum2(42)))._1, VCode(ENum(42)))
+    val (VCode(t), _) = eval(ELet("_", EFix("f", lambda, Dyn), ENum2(42)))
+    val ELet(_, _: EFix, result) = t
+    assertEquals(result, ENum(42))
+    assertEquals(eval(t)._1, VNum(42))
+  }
+
+  test("an unused lambda leaves its captured expression available") {
+    val sum = EBinOp2("+", ENum2(2), ENum2(3))
+    val cond = ECond2(EBinOp2(">", EVar("a"), ENum2(0)), ENum2(1), ENum2(2))
+    val f = ELift2(ELam("x", None, ELet("_", cond, EVar("x")), None))
+    val (VCode(t), _) = eval(ELet("a", sum, ELet("_", f, EVar("a"))))
+    assert(t.freeVar.isEmpty)
+    assertEquals(eval(t)._1, VNum(5))
+  }
+
+  test("each branch and the continuation bind an uncommitted outer sum locally") {
+    val x = EVar("x")
+    val sum = EBinOp2("+", x, ENum2(1))
+    val commuted = EBinOp2("+", ENum2(1), x)
+    val branch = ECond2(EBinOp2(">", x, ENum2(0)), sum, commuted)
+    val body = ELet("a", sum, EBinOp2("*", branch, sum))
+    val (VCode(t), _) = eval(ELift2(ELam("x", None, body, None)))
+
+    val ELet(_, ELam(param, _, code, _), _) = t
+    val ELet(c, test, ELet(b, cond, ELet(a, add, ELet(p, product, result)))) = code
+    assertEquals(test, EBinOp1(">", EVar(param), ENum(0)))
+    assertEquals(add, EBinOp1("+", EVar(param), ENum(1)))
+    val ECond(condition, ifTrue, ifFalse, _) = cond
+    assertEquals(condition, EVar(c))
+    for branchCode <- List(ifTrue, ifFalse) do
+      val ELet(local, rhs, body) = branchCode
+      assertEquals(rhs, add)
+      assertEquals(body, EVar(local))
+    assertEquals(product, EBinOp1("*", EVar(b), EVar(a)))
+    assertEquals(result, EVar(p))
+    assertEquals(eval(EApp1(t, ENum(3)))._1, VNum(16))
+    assertEquals(eval(EApp1(t, ENum(-3)))._1, VNum(4))
+  }
+
+  test("both branches reuse a sum committed by the condition") {
+    val sum = EBinOp2("+", ENum2(2), ENum2(3))
+    val test = EBinOp2(">", EVar("a"), ENum2(0))
+    val branch = ECond2(test, EVar("a"), EBinOp2("+", ENum2(3), ENum2(2)))
+    val (VCode(t), _) = eval(ELet("a", sum, branch))
+    val ELet(a, add, ELet(c, condition, ELet(b, cond, result))) = t
+    assertEquals(add, EBinOp1("+", ENum(2), ENum(3)))
+    assertEquals(condition, EBinOp1(">", EVar(a), ENum(0)))
+    assertEquals(cond, ECond1(EVar(c), EVar(a), EVar(a)))
+    assertEquals(result, EVar(b))
+    assertEquals(eval(t)._1, VNum(5))
+  }
+
+  test("a commit inside one branch cannot bind a sibling or the continuation") {
+    val sum = EBinOp2("+", EVar("x"), ENum2(1))
+    val inner = ELet("a", sum, ECond2(EBool2(true), EVar("a"), ENum2(0)))
+    val branch = ECond2(EBinOp2(">", EVar("x"), ENum2(0)), inner, sum)
+    val body = EBinOp2("+", branch, sum)
+    val (VCode(t), _) = eval(ELift2(ELam("x", None, body, None)))
+
+    assert(t.freeVar.isEmpty)
+    assertEquals(eval(EApp1(t, ENum(2)))._1, VNum(6))
+    assertEquals(eval(EApp1(t, ENum(-2)))._1, VNum(-2))
+  }
+
+  test("lambda and fix bodies keep an uncommitted outer sum inside the function") {
+    val sum = EBinOp2("+", ENum2(2), ENum2(3))
+    val lambda = ELift2(ELam("x", None, EVar("a"), None))
+    for fn <- List(lambda, EFix("f", lambda, Dyn)) do
+      val (VCode(t), _) = eval(ELet("a", sum, fn))
+      val ELet(f, definition, result) = t
+      assertEquals(result, EVar(f))
+      assert(definition.freeVar.isEmpty)
+      assertEquals(eval(EApp1(t, ENum(0)))._1, VNum(5))
+  }
+
+  test("a captured value stays distinct from a lambda parameter with the same e-class ID") {
+    val e = ELet("a", ENum2(42), ELift2(ELam("x", None, EVar("a"), None)))
+    val (VCode(t), _) = eval(e)
+    assertEquals(eval(EApp1(t, ENum(7)))._1, VNum(42))
+  }
+
+  test("fix keeps a captured value distinct from the recursive function") {
+    val body = ELift2(ELam("x", None, EVar("a"), None))
+    val e = ELet("a", ENum2(42), EFix("f", body, Dyn))
+    val (VCode(t), _) = eval(e)
+    assertEquals(eval(EApp1(t, ENum(7)))._1, VNum(42))
+  }
+
+  test("run uses closed code from the enclosing e-graph") {
+    val sum = EBinOp2("+", EVar("a"), ENum2(1))
+    val e = ELet("a", ENum2(42), ERun(sum))
+    assertEquals(eval(e)._1, VNum(43))
+  }
+
+  test("run closes over an earlier read and the allocation it depends on") {
+    val sum = EBinOp2("+", EVar("saved"), ENum2(1))
+    val e = ELet("r", EAlloc2(ENum2(41)),
+      ELet("saved", EDeref2(EVar("r")), ELift2(ERun(sum))))
+    val (VCode(t), _) = eval(e)
+    assert(t.freeVar.isEmpty)
+    assertEquals(eval(t)._1, VNum(42))
+  }
+
+  test("run and nested run close over committed bindings used by a generated lambda") {
+    val sum = EBinOp2("+", ENum2(2), ENum2(3))
+    val product = EBinOp2("*", sum, ENum2(4))
+    val f = ELift2(ELam("x", None, EVar("a"), None))
+    val call = EApp2(EVar("f"), ENum2(1))
+    for body <- List(call, ELift2(ERun(call))) do
+      val e = ELet("a", product, ELet("f", f, ELift2(ERun(body))))
+      val (VCode(t), _) = eval(e)
+      assert(t.freeVar.isEmpty)
+      assertEquals(eval(t)._1, VNum(20))
+  }
+
+  test("simplifying 1 + 0 preserves both effectful calls in f(1) + f(1 + 0)") {
+    val first = EApp2(EVar("f"), ENum2(1))
+    val second = EApp2(EVar("f"), EBinOp2("+", ENum2(1), ENum2(0)))
+    val body = EBinOp2("+", first, second)
+    val (VCode(t), _) = eval(ELift2(ELam("f", None, body, None)))
+
+    val r = EVar("r")
+    val increment = EAssign1(r, EBinOp1("+", EDeref1(r), EVar("x")))
+    val f = ELam("x", None, ELet("_", increment, EDeref1(r)), None)
+    val program = ELet("r", EAlloc1(ENum(0)), EApp1(t, f))
+    assertEquals(eval(program)._1, VNum(3))
+  }
 }
 
-class LamHoist extends Base {
-  test("let-lam-hoist-1") {
-    val e =
-      ELift2(ELam("z", None,
-        ELet("x", EBinOp2("+", EVar("z"), ENum2(2)),
-          ELet("y", EBinOp2("+", ENum2(1), ENum2(2)),
-            EBinOp2("*", EVar("x"), EVar("y"))
-          )),
-        None))
-    val exp = """
-    VCode(
-      ELet(x5,EBinOp(+,ENum(1),ENum(2),Some(SNum(1))),
-      ELet(x6,ELam(x0,None,
-        ELet(x1,EBinOp(+,EVar(x0),ENum(2),Some(SNum(1))),
-        ELet(x3,EBinOp(*,EVar(x1),EVar(x5),Some(SNum(1))),
-        EVar(x3))),None),
-      EVar(x6))))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e, exp, Set("lam-hoist"))
+class StagingSemanticsTest extends munit.FunSuite {
+  test("identical allocations produce distinct references") {
+    val alloc = EAlloc2(ENum2(0))
+    val e = ELet("r", alloc, ELet("s", alloc,
+      ELet("_", EAssign2(EVar("r"), ENum2(5)), EDeref2(EVar("s")))))
+    val (VCode(t), _) = eval(e)
+    assertEquals(eval(t)._1, VNum(0))
   }
 
-  test("let-lam-hoist-2") {
-    /*
-      let a = 42 + 42
-      lift(λz. let x = z + 2 in let y = 1 + 2 in x * y)
-      =>
-      let x0 = 42 + 42
-      let x3 = 1 + 2
-      let x5 = λx1.
-        let x2 = x1 + 2
-        let x4 = x2 * x3
-        x4
-      x5
-    */
-    val e =
-      ELet("a", EBinOp2("+", ENum2(42), ENum2(42)),
-      ELift2(ELam("z", None,
-        ELet("x", EBinOp2("+", EVar("z"), ENum2(2)),
-          ELet("y", EBinOp2("+", ENum2(1), ENum2(2)),
-            EBinOp2("*", EVar("x"), EVar("y"))
-          )),
-        None)))
-    val exp = """
-    VCode(
-      ELet(x0,EBinOp(+,ENum(42),ENum(42),Some(SNum(1))),
-      ELet(x6,EBinOp(+,ENum(1),ENum(2),Some(SNum(1))),
-      ELet(x7,ELam(x1,None,
-        ELet(x2,EBinOp(+,EVar(x1),ENum(2),Some(SNum(1))),
-        ELet(x4,EBinOp(*,EVar(x2),EVar(x6),Some(SNum(1))),
-        EVar(x4))),None),
-      EVar(x7)))))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e, exp, Set("lam-hoist"))
+  test("an unused conditional executes only the selected branch's effects") {
+    val r = EVar("r")
+    def increment(n: Int) = EAssign2(r, EBinOp2("+", EDeref2(r), ENum2(n)))
+    def run(cond: Boolean): Value =
+      val branch = ECond2(EBool2(cond), increment(1), increment(2))
+      val e = ELet("r", EAlloc2(ENum2(0)), ELet("_", branch, EDeref2(r)))
+      val (VCode(t), _) = eval(e)
+      eval(t)._1
+
+    assertEquals(run(true), VNum(1))
+    assertEquals(run(false), VNum(2))
   }
 
-  test("let-lam-hoist-2") {
-    /*
-      let a = 42 + 42
-      lift(λz. let x = z + 2 in let y = a + 2 in x * y)
-      =>
-      let x0 = 42 + 42
-      let x3 = x0 + 2
-      let x5 = λx1.
-        let x2 = x1 + 2
-        let x4 = x2 * x3
-        x4
-      x5
-    */
-    val e =
-      ELet("a", EBinOp2("+", ENum2(42), ENum2(42)),
-      ELift2(ELam("z", None,
-        ELet("x", EBinOp2("+", EVar("z"), ENum2(2)),
-          ELet("y", EBinOp2("+", EVar("a"), ENum2(2)),
-            EBinOp2("*", EVar("x"), EVar("y"))
-          )),
-        None)))
-    val exp = """
-    VCode(
-      ELet(x0,EBinOp(+,ENum(42),ENum(42),Some(SNum(1))),
-      ELet(x6,EBinOp(+,EVar(x0),ENum(2),Some(SNum(1))),
-      ELet(x7,ELam(x1,None,
-        ELet(x2,EBinOp(+,EVar(x1),ENum(2),Some(SNum(1))),
-        ELet(x4,EBinOp(*,EVar(x2),EVar(x6),Some(SNum(1))),
-        EVar(x4))),None),
-      EVar(x7)))))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e, exp, Set("lam-hoist"))
+  test("fix keeps writes during initialization and delays writes inside the lambda") {
+    val r = EVar("r")
+    val init = EAssign2(r, ENum2(1))
+    val body = EAssign2(r, ENum2(2))
+    val fn = ELift2(ELam("x", None, body, None))
+    val fix = EFix("f", ELet("_", init, fn), Dyn)
+    val e = ELet("r", EAlloc2(ENum2(0)), ELet("_", fix, EDeref2(r)))
+    val (VCode(t), _) = eval(e)
+    assertEquals(eval(t)._1, VNum(1))
   }
 
-  test("let-lam-hoist-nested") {
-    /*
-    let a = 42 + 42
-    lift { λw.
-      let f = λz.
-        let x = z + a
-        let y = 1 + 2
-        x * y
-      f(w)
-    }
-    =>
-    let x0 = 42 + 42
-    let x11 = 1 + 2
-    let x12 = λx1.
-      let x8 = λx2.
-        let x3 = x2 + x0
-        let x5 = x3 * x11
-        x5
-      let x9 = x1 + x0
-      x9
-    x12
-    }
-    */
-
-    val e =
-      ELet("a", EBinOp2("+", ENum2(42), ENum2(42)),
-      ELift2(ELam("w", None,
-        ELet("f", ELift2(ELam("z", None,
-          ELet("x", EBinOp2("+", EVar("z"), EVar("a")),
-            ELet("y", EBinOp2("+", ENum2(1), ENum2(2)),
-              EBinOp2("*", EVar("x"), EVar("y"))
-            )),
-          None)),
-        EApp2(EVar("f"), EVar("w"))), None)))
-
-
-    val exp = """
-    VCode(
-      ELet(x0,EBinOp(+,ENum(42),ENum(42),Some(SNum(1))),
-      ELet(x11,EBinOp(+,ENum(1),ENum(2),Some(SNum(1))),
-      ELet(x12,ELam(x1,None,
-        ELet(x8,ELam(x2,None,
-          ELet(x3,EBinOp(+,EVar(x2),EVar(x0),Some(SNum(1))),
-          ELet(x5,EBinOp(*,EVar(x3),EVar(x11),Some(SNum(1))),
-          EVar(x5))),None),
-        ELet(x9,EApp(EVar(x8),EVar(x1),Some(SNum(1))),
-        EVar(x9))),None),
-      EVar(x12)))))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-
-    testEval(e, exp, Set("lam-hoist"))
-  }
-}
-
-class CoreEffOpt extends Base {
-
-  test("opt-egg") {
-    // λx. 0 + x
-    val e1 = ELift2(ELam("x", None, EBinOp2("+", ENum2(0), EVar("x")), None))
-    testEval(e1, "VCode(ELet(x2,ELam(x0,None,EVar(x0),None),EVar(x2)))", Set("dce"))
-
-
-    // λx. 1 + 0 + x
-    val e2 = ELift2(ELam("x", None, EBinOp2("+", EBinOp2("+", ENum2(1), ENum2(0)), EVar("x")), None))
-    testEval(e2, "VCode(ELet(x5,ELam(x0,None,ELet(x2,EBinOp(+,ENum(1),EVar(x0),Some(SNum(1))),EVar(x2)),None),EVar(x5)))", Set("dce"))
-    
-    // λf. λx. let y = 1 + x in let z = x + 1 in f @[2] y + f @[2] z
-    val e3 = ELift2(ELam("x", None,
-      ELift2(ELam("f", None,
-        ELet("y", EBinOp2("+", ENum2(1), EVar("x")),
-        ELet("z", EBinOp2("+", EVar("x"), ENum2(1)),
-          EBinOp2("+",
-            EApp2(EVar("f"), EVar("y")),
-            EApp2(EVar("f"), EVar("z"))))),
-        None)),
-      None))
-    testEval(e3, "VCode(ELet(x12,ELam(x0,None,ELet(x11,ELam(x1,None,ELet(x2,EBinOp(+,ENum(1),EVar(x0),Some(SNum(1))),ELet(x6,EApp(EVar(x1),EVar(x2),Some(SNum(1))),ELet(x7,EApp(EVar(x1),EVar(x2),Some(SNum(1))),ELet(x10,EBinOp(+,EVar(x6),EVar(x7),Some(SNum(1))),EVar(x10))))),None),EVar(x11)),None),EVar(x12)))", Set("dce"))
-
+  test("run does not execute unrelated writes from the enclosing stage") {
+    val write = EAssign2(ELift2(EVar("r")), ENum2(5))
+    val e = ELet("r", EAlloc1(ENum(0)), ELet("_", write, ELift2(ERun(ENum2(42)))))
+    val (VCode(t), σ) = eval(e)
+    assertEquals(σ(0), VNum(0))
+    val ELet(r, ELoc(0), ELet(_, rhs, result)) = t
+    assertEquals(rhs, EAssign1(EVar(r), ENum(5)))
+    assertEquals(result, ENum(42))
   }
 
-
-  test("opt-rewriting-1") {
-    val e1 = ELet("x", EBinOp2("+", ENum2(1), ENum2(2)),
-      ELet("y", EBinOp2("+", ENum2(1), ENum2(2)),
-        EBinOp2("*", EVar("x"), EVar("y"))
-      ))
-    testEval(e1, "VCode(ENum(9))", Set("rewriting"))
+  test("multiplication by zero preserves a division that can fail at runtime") {
+    val division = EBinOp2("/", ENum2(1), ENum2(0))
+    val (VCode(t), _) = eval(EBinOp2("*", division, ENum2(0)))
+    intercept[ArithmeticException](eval(t))
   }
 
-  test("opt-rewriting-2") {
-    val e1 =
-      ELift2(ELam("z", None,
-        ELet("x", EBinOp2("+", EVar("z"), ENum2(2)),
-          ELet("y", EBinOp2("+", ENum2(1), ENum2(2)),
-            EBinOp2("*", EVar("x"), EVar("y"))
-          )),
-        None))
-    testEval(e1, "VCode(ELet(x3,ELam(x0,None,ELet(x1,EBinOp(+,EVar(x0),ENum(2),Some(SNum(1))),ELet(x2,EBinOp(*,EVar(x1),ENum(3),Some(SNum(1))),EVar(x2))),None),EVar(x3)))", Set("rewriting"))
+  test("call by name evaluates an effectful argument twice") {
+    val r = EVar("r")
+    val increment = ELet("_", EAssign2(r, EBinOp2("+", EDeref2(r), ENum2(1))), EDeref2(r))
+    val sum = EBinOp2("+", EVar("x"), EVar("x"))
+    val f = ELam("x", None, sum, None)
+
+    def run(app: Expr): Value =
+      val (VCode(t), _) = eval(ELet("r", EAlloc2(ENum2(0)), app))
+      eval(t)._1
+
+    assertEquals(run(EApp1(f, increment)), VNum(2))
+    assertEquals(run(ECBNApp(f, increment)), VNum(3))
+    assertEquals(run(EApp1(EBNLam("x", None, sum, None), increment)), VNum(3))
   }
 
-  test("opt-dce") {
-    val e2 = ELift2(ELam("y", None,
-      ELet("z", EBinOp2("+", EVar("y"), ENum2(2)),
-        EVar("y")),
-      None))
-
-    testEval(e2, "VCode(ELet(x2,ELam(x0,None,EVar(x0),None),EVar(x2)))", Set("dce"))
+  test("multiplication by zero preserves the effect of its operand") {
+    val r = EVar("r")
+    val write = ELet("_", EAssign2(r, ENum2(5)), EDeref2(r))
+    val e = ELet("r", EAlloc2(ENum2(1)),
+      ELet("_", EBinOp2("*", write, ENum2(0)), EDeref2(r)))
+    val (VCode(t), _) = eval(e)
+    assertEquals(eval(t)._1, VNum(5))
   }
 
-  test("opt-no-let-lam") {
-    val f = ELift2(ELam("y", None,
-        EBinOp2("+", EVar("y"), ENum2(2)),
-      None))
-    val arg = ENum2(3)
-    val e3 = EApp2(f, arg)
+  test("both branches reuse a reference allocated in the enclosing scope") {
+    def run(condition: Boolean): Value =
+      val r = EVar("r")
+      val selected = ECond2(EBool2(condition), r, r)
+      val e = ELet("r", EAlloc2(ENum2(0)),
+        ELet("_", EAssign2(selected, ENum2(5)), EDeref2(r)))
+      val (VCode(t), _) = eval(e)
+      eval(t)._1
 
-    // generated code:
-    // let x2 = app (lam x0. let x1 = x0 + 2 in x1) 3
-    testEval(e3, "VCode(ELet(x2,EApp(ELam(x0,None,ELet(x1,EBinOp(+,EVar(x0),ENum(2),Some(SNum(1))),EVar(x1)),None),ENum(3),Some(SNum(1))),EVar(x2)))", Set("no-let-lam"))
+    assertEquals(run(true), VNum(5))
+    assertEquals(run(false), VNum(5))
   }
 
-  test("opt-app-inline-1") {
-    // In this test case, we enable "no-let-lam" so that lambdas are not let-inserted, so that "fun-inline" will match
-    // EApp term whose application term is an ELam directly.
-
-    val f = ELift2(ELam("y", None,
-        EBinOp2("+", EVar("y"), ENum2(2)),
-      None))
-    val arg = ENum2(3)
-    val e4 = EApp2(f, arg)
-
-    // Naively inlining the function application would yield:
-    // let x2 = { let x1 = 3 + 2 in x1 } in x2
-    // which is not ANF anymore, since the right-hand side of x2 is not a value
-    // We have performed "renormalization" here to ensure ANF:
-    // let x1 = 3 + 2
-    // x1
-    testEval(e4, "VCode(ELet(x2,EBinOp(+,ENum(3),ENum(2),Some(SNum(1))),EVar(x2)))", Set("fun-inline", "no-let-lam"))
+  test("reify preserves read order around a nested write") {
+    val r = EVar("r")
+    val after = ELet("_", EAssign2(r, ENum2(5)), EDeref2(r))
+    val e = ELet("r", EAlloc2(ENum2(1)), EBinOp2("-", EDeref2(r), after))
+    val (VCode(t), _) = eval(e)
+    assertEquals(eval(t)._1, VNum(-4))
   }
 
-  test("opt-app-inline-2") {
-    val f = ELift2(ELam("y", None,
-        EBinOp2("+", EVar("y"), ENum2(2)),
-      None))
-    val arg = ENum2(3)
-    val e4 = EApp2(f, arg)
-
-    // Not let-inserting lambdas is okay as well, since "fun-inline" can query the corresponding lambda by its let-bound name.
-    // But in this case, we need DCE to remove the unused lambda after inlining.
-    testEval(e4, "VCode(ELet(x3,EBinOp(+,ENum(3),ENum(2),Some(SNum(1))),EVar(x3)))", Set("fun-inline", "dce"))
+  test("reify resolves a captured outer node after simplifying its definition") {
+    val e = ELet("a", EBinOp2("+", ENum2(2), ENum2(0)),
+      ELift2(ELam("x", None, EBinOp2("*", EVar("x"), EVar("a")), None)))
+    val (VCode(t), _) = eval(e)
+    assert(t.freeVar.isEmpty)
+    assertEquals(eval(EApp1(t, ENum(3)))._1, VNum(6))
   }
 
-  test("opt-app-inline-3") {
-    val e = ELift2(ELam("z", None, EApp2(EVar("z"), ENum2(3)), None))
-    testEval(e, "VCode(ELet(x2,ELam(x0,None,ELet(x1,EApp(EVar(x0),ENum(3),Some(SNum(1))),EVar(x1)),None),EVar(x2)))", Set("fun-inline"))
-  }
-
-  test("opt-app-inline-4") {
-    val e =
-      ELet("a", EBinOp2("+", ENum2(42), ENum2(42)),
-      ELift2(ELam("z", None,
-        ELet("f", ELift2(ELam("z", None,
-          ELet("x", EBinOp2("+", EVar("z"), EVar("a")),
-            ELet("y", EBinOp2("+", ENum2(1), ENum2(2)),
-              EBinOp2("*", EVar("x"), EVar("y"))
-            )),
-          None)),
-        EApp2(EVar("f"), EVar("z"))), None)))
-    val exp = """
-    VCode(
-      ELet(x0,EBinOp(+,ENum(42),ENum(42),Some(SNum(1))),
-      ELet(x10,ELam(x1,None,
-        ELet(x6,ELam(x2,None,
-          ELet(x3,EBinOp(+,EVar(x2),EVar(x0),Some(SNum(1))),
-          ELet(x4,EBinOp(+,ENum(1),ENum(2),Some(SNum(1))),
-          ELet(x5,EBinOp(*,EVar(x3),EVar(x4),Some(SNum(1))),EVar(x5)))),None),
-        ELet(x7,EBinOp(+,EVar(x1),EVar(x0),Some(SNum(1))),
-        ELet(x8,EBinOp(+,ENum(1),ENum(2),Some(SNum(1))),
-        ELet(x9,EBinOp(*,EVar(x7),EVar(x8),Some(SNum(1))),
-        EVar(x9))))),None),
-      EVar(x10))))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e, exp, Set("fun-inline"))
-  }
-
-  test("opt-app-inline-nested-1") {
-    val f1 = ELift2(ELam("y", None,
-        EBinOp2("+", EVar("y"), ENum2(2)),
-      None))
-    val f2 = ELift2(ELam("z", None,
-        EApp2(f1, EVar("z")),
-      None))
-    val arg = ENum2(3)
-    val e = EApp2(f2, arg)
-    /*
-    (lift(λz. (lift(λy.y+2)) z) 3 => code { let x6 = 3 + 2 in x6 }
-    */
-    testEval(e, "VCode(ELet(x6,EBinOp(+,ENum(3),ENum(2),Some(SNum(1))),EVar(x6)))" , Set("fun-inline", "dce"))
-  }
-
-  test("opt-app-inline-cse") {
-    // This test combines function inlining and CSE
-    val f1 = ELift2(ELam("y", None,
-      EBinOp2("+",
-        EBinOp2("*", ENum2(42), ENum2(100)),
-        EBinOp2("+", EVar("y"), ENum2(2))),
-      None))
-    val e = ELet("f1", f1,
-      ELet("r", EApp2(EVar("f1"), ENum2(3)),
-      ELet("a", EBinOp2("*", ENum2(42), ENum2(100)),
-      EBinOp2("/", EVar("r"), EVar("a")))))
-
-    val expNoOpt = """
-    |VCode(ELet(x4,
-    |  ELam(x0,None,
-    |    ELet(x1,EBinOp(*,ENum(42),ENum(100),Some(SNum(1))),
-    |    ELet(x2,EBinOp(+,EVar(x0),ENum(2),Some(SNum(1))),
-    |    ELet(x3,EBinOp(+,EVar(x1),EVar(x2),Some(SNum(1))),EVar(x3)))),None),
-    |ELet(x5,EApp(EVar(x4),ENum(3),Some(SNum(1))),
-    |ELet(x6,EBinOp(*,ENum(42),ENum(100),Some(SNum(1))),
-    |ELet(x7,EBinOp(/,EVar(x5),EVar(x6),Some(SNum(1))),
-    |EVar(x7))))))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e, expNoOpt)
-
-    val expInline = """
-    |VCode(ELet(x4,
-    |  ELam(x0,None,
-    |  ELet(x1,EBinOp(*,ENum(42),ENum(100),Some(SNum(1))),
-    |  ELet(x2,EBinOp(+,EVar(x0),ENum(2),Some(SNum(1))),
-    |  ELet(x3,EBinOp(+,EVar(x1),EVar(x2),Some(SNum(1))),EVar(x3)))),None),
-    |ELet(x5,EBinOp(*,ENum(42),ENum(100),Some(SNum(1))),
-    |ELet(x6,EBinOp(+,ENum(3),ENum(2),Some(SNum(1))),
-    |ELet(x7,EBinOp(+,EVar(x5),EVar(x6),Some(SNum(1))),
-    |ELet(x8,EBinOp(*,ENum(42),ENum(100),Some(SNum(1))),
-    |ELet(x9,EBinOp(/,EVar(x7),EVar(x8),Some(SNum(1))),EVar(x9))))))))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e, expInline, Set("fun-inline"))
-
-    val expInlineCse = """
-    |VCode(ELet(x4,
-    |  ELam(x0,None,
-    |    ELet(x1,EBinOp(*,ENum(42),ENum(100),Some(SNum(1))),
-    |    ELet(x2,EBinOp(+,EVar(x0),ENum(2),Some(SNum(1))),
-    |    ELet(x3,EBinOp(+,EVar(x1),EVar(x2),Some(SNum(1))),EVar(x3)))),None),
-    |ELet(x5,EBinOp(*,ENum(42),ENum(100),Some(SNum(1))),
-    |ELet(x6,EBinOp(+,ENum(3),ENum(2),Some(SNum(1))),
-    |ELet(x7,EBinOp(+,EVar(x5),EVar(x6),Some(SNum(1))),
-    |ELet(x8,EBinOp(/,EVar(x7),EVar(x5),Some(SNum(1))),EVar(x8)))))))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e, expInlineCse, Set("fun-inline", "cse"))
-
-    val expInlineCseDce = """
-    |VCode(
-    |ELet(x5,EBinOp(*,ENum(42),ENum(100),Some(SNum(1))),
-    |ELet(x6,EBinOp(+,ENum(3),ENum(2),Some(SNum(1))),
-    |ELet(x7,EBinOp(+,EVar(x5),EVar(x6),Some(SNum(1))),
-    |ELet(x8,EBinOp(/,EVar(x7),EVar(x5),Some(SNum(1))),EVar(x8))))))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e, expInlineCseDce, Set("fun-inline", "cse", "dce"))
-
-    val expInlineCseSimp = """
-    VCode(ELet(x3,
-      ELam(x0,None,ELet(x1,EBinOp(+,EVar(x0),ENum(2),Some(SNum(1))),ELet(x2,EBinOp(+,ENum(4200),EVar(x1),Some(SNum(1))),EVar(x2))),None),
-    ENum(1)))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e, expInlineCseSimp, Set("fun-inline", "cse", "rewriting"))
-
-    val expInlineCseSimpDce = "VCode(ENum(1))"
-    testEval(e, expInlineCseSimpDce, Set("fun-inline", "cse", "rewriting", "dce"))
-  }
-
-  test("cse-1") {
-    val e5 = EBinOp2("+",
-      EBinOp2("*", ENum2(2), ENum2(3)),
-      EBinOp2("*", ENum2(2), ENum2(3))
-    )
-    // let x0 = 2 * 3
-    // let x1 = x0 + x0
-    // x1
-    testEval(e5, "VCode(ELet(x0,EBinOp(*,ENum(2),ENum(3),Some(SNum(1))),ELet(x1,EBinOp(+,EVar(x0),EVar(x0),Some(SNum(1))),EVar(x1))))", Set("cse"))
-  }
-
-  test("cse-2") {
-    val e1 = EBinOp2("+",
-      EBinOp2("*", ENum2(2), ENum2(3)),
-      EBinOp2("*", ENum2(2), ENum2(3))
-    )
-    val e2 = EBinOp2("/", e1, e1)
-
-    // let x0 = 2 * 3
-    // let x1 = x0 + x0
-    // let x2 = x1 / x1
-    // x2
-    testEval(e2, "VCode(ELet(x0,EBinOp(*,ENum(2),ENum(3),Some(SNum(1))),ELet(x1,EBinOp(+,EVar(x0),EVar(x0),Some(SNum(1))),ELet(x2,EBinOp(/,EVar(x1),EVar(x1),Some(SNum(1))),EVar(x2)))))", Set("cse"))
-  }
-
-  test("cse-lam-1") {
-    val f = ELift2(ELam("y", None,
-        ELet("z1", EBinOp2("*", ENum2(2), ENum2(3)),
-        ELet("z2", EBinOp2("*", ENum2(2), ENum2(3)),
-          EBinOp2("+", EVar("y"), EVar("z2")))),
-      None))
-    val e =
+  test("a closure captures an earlier read without repeating it at application") {
+    val r = EVar("r")
+    val body = EBinOp2("-", EVar("saved"), EVar("x"))
+    val f = ELift2(ELam("x", None, body, None))
+    val e = ELet("r", EAlloc2(ENum2(1)),
+      ELet("saved", EDeref2(r),
       ELet("f", f,
-        ELet("x1", EBinOp2("*", ENum2(2), ENum2(3)),
-          EApp2(EVar("f"), ENum2(3))))
-
-    // Shouldn't do CSE for x4=2*3 since it's inside a lambda
-    // let x3 = lam x0.
-    //   let x1 = 2 * 3
-    //   let x2 = x0 + x1
-    //   x2
-    // let x4 = 2 * 3
-    // let x5 = x3(3)
-    // x5
-
-    testEval(e, "VCode(ELet(x3,ELam(x0,None,ELet(x1,EBinOp(*,ENum(2),ENum(3),Some(SNum(1))),ELet(x2,EBinOp(+,EVar(x0),EVar(x1),Some(SNum(1))),EVar(x2))),None),ELet(x4,EBinOp(*,ENum(2),ENum(3),Some(SNum(1))),ELet(x5,EApp(EVar(x3),ENum(3),Some(SNum(1))),EVar(x5)))))", Set("cse"))
+      ELet("_", EAssign2(r, ENum2(9)), EApp2(EVar("f"), ENum2(2))))))
+    val (VCode(t), _) = eval(e)
+    assert(t.freeVar.isEmpty)
+    assertEquals(eval(t)._1, VNum(-1))
   }
 
-  test("cse-lam-2") {
-    val f = ELift2(ELam("y", None,
-        ELet("z1", EBinOp2("*", ENum2(2), ENum2(3)),
-        ELet("z2", EBinOp2("*", ENum2(2), ENum2(3)),
-          EBinOp2("+", EVar("y"), EVar("z2")))),
-      None))
-    val e =
-      ELet("x1", EBinOp2("*", ENum2(2), ENum2(3)),
-        ELet("f", f,
-          EApp2(EVar("f"), ENum2(3))))
-
-    // Should do CSE:
-    // let x0 = 2 * 3
-    // let x3 = lam x1.
-    //   let x2 = x1 + x0
-    //   x2
-    // let x4 = x3(3)
-    // x4
-
-    testEval(e, "VCode(ELet(x0,EBinOp(*,ENum(2),ENum(3),Some(SNum(1))),ELet(x3,ELam(x1,None,ELet(x2,EBinOp(+,EVar(x1),EVar(x0),Some(SNum(1))),EVar(x2)),None),ELet(x4,EApp(EVar(x3),ENum(3),Some(SNum(1))),EVar(x4)))))", Set("cse"))
+  test("reify keeps equivalent branch bindings local") {
+    val x = EVar("x")
+    val body = ECond2(EBinOp2("==", x, ENum2(0)),
+      EBinOp2("+", x, ENum2(1)), EBinOp2("+", ENum2(1), x))
+    val (VCode(t), _) = eval(ELift2(ELam("x", None, body, None)))
+    assert(t.freeVar.isEmpty)
+    assertEquals(eval(EApp1(t, ENum(0)))._1, VNum(1))
+    assertEquals(eval(EApp1(t, ENum(2)))._1, VNum(3))
   }
 
-  test("cse-cond-1") {
-    val e = ECond2(
-      EBinOp2("==", ENum2(1), ENum2(2)),
-      EBinOp2("*", ENum2(2), ENum2(3)),
-      EBinOp2("*", ENum2(2), ENum2(3)),
-    )
-    // let x0 = 1 == 2
-    // let x3 =
-    //   if x0 then
-    //      let x1 = 2 * 3 in x1
-    //   else
-    //      let x2 = 2 * 3 in x2
-    // x3
-    testEval(e, "VCode(ELet(x0,EBinOp(==,ENum(1),ENum(2),Some(SNum(1))),ELet(x3,ECond(EVar(x0),ELet(x1,EBinOp(*,ENum(2),ENum(3),Some(SNum(1))),EVar(x1)),ELet(x2,EBinOp(*,ENum(2),ENum(3),Some(SNum(1))),EVar(x2)),Some(SNum(1))),EVar(x3))))", Set("cse"))
+  test("reify preserves writes and repeated reads in order") {
+    val r = EVar("r")
+    val e = ELet("r", EAlloc2(ENum2(1)),
+      ELet("before", EDeref2(r),
+      ELet("_", EAssign2(r, ENum2(5)),
+        EBinOp2("-", EDeref2(r), EVar("before")))))
+    val (VCode(t), _) = eval(e)
+    assertEquals(eval(t)._1, VNum(4))
   }
 
-  test("cse-cond-2") {
-    val e = ELet("x0", EBinOp2("*", ENum2(2), ENum2(3)),
-      ECond2(
-        EBinOp2("==", ENum2(1), ENum2(2)),
-        EBinOp2("*", ENum2(2), ENum2(3)),
-        EBinOp2("*", ENum2(2), ENum2(3)),
-    ))
-    // let x0 = 2 * 3
-    // let x1 = 1 == 2
-    // let x2 =
-    //   if x1 then x0 else x0
-    // x2
-    testEval(e, "VCode(ELet(x0,EBinOp(*,ENum(2),ENum(3),Some(SNum(1))),ELet(x1,EBinOp(==,ENum(1),ENum(2),Some(SNum(1))),ELet(x2,ECond(EVar(x1),EVar(x0),EVar(x0),Some(SNum(1))),EVar(x2)))))", Set("cse"))
-  }
-
-  test("cond-simp-1") {
-    val e1 = ECond2(
-      EBinOp2("==", ENum2(1), ENum2(2)),
-      EBinOp2("*", ENum2(3), ENum2(4)),
-      EBinOp2("*", ENum2(4), ENum2(5)),
-    )
-    testEval(e1, "VCode(ENum(20))", Set("rewriting", "simp-cond"))
-
-    val e2 = ECond2(
-      EBinOp2("==", ENum2(2), ENum2(2)),
-      EBinOp2("*", ENum2(3), ENum2(4)),
-      EBinOp2("*", ENum2(4), ENum2(5)),
-    )
-    testEval(e2, "VCode(ENum(12))", Set("rewriting", "simp-cond"))
-  }
-
-  test("cond-simp-2") {
-    val e1 = ELift2(ELam("y", None,
-      ELet("z1", EBinOp2("*", ENum2(2), ENum2(3)),
-      ECond2(
-        EBinOp2("==", EVar("z1"), ENum2(6)),
-        EBinOp2("*", EVar("y"), ENum2(4)),
-        EBinOp2("*", EVar("y"), EBinOp2("+", EVar("y"), ENum2(4))))),
-    None))
-
-    val exp1 = """
-    |VCode(ELet(x5,
-    |  ELam(x0,None,
-    |    ELet(x4,EBinOp(*,EVar(x0),ENum(4),Some(SNum(1))),
-    |    EVar(x4)),None),
-    |  EVar(x5)))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e1, exp1, Set("rewriting", "simp-cond"))
-
-    val e2 = ELift2(ELam("y", None,
-      ELet("z1", EBinOp2("*", ENum2(2), ENum2(3)),
-      ECond2(
-        EBinOp2("==", EVar("z1"), ENum2(7)),
-        EBinOp2("*", EVar("y"), ENum2(4)),
-        EBinOp2("*", EVar("y"), EBinOp2("+", EVar("y"), ENum2(4))))),
-    None))
-    val exp2 = """
-    |VCode(ELet(x6,
-    |  ELam(x0,None,
-    |    ELet(x4,EBinOp(+,EVar(x0),ENum(4),Some(SNum(1))),
-    |    ELet(x5,EBinOp(*,EVar(x0),EVar(x4),Some(SNum(1))),
-    |    EVar(x5))),None),
-    |  EVar(x6)))
-    """.stripMargin.replaceAll("\n", "").replaceAll(" ", "")
-    testEval(e2, exp2, Set("rewriting", "simp-cond"))
-  }
-
-  test("rewriting-partial") {
-    val e1 = ELift2(ELam("x", None,
-      EBinOp2("+", ENum2(3), EBinOp2("+", ENum2(1), EVar("x"))),
-      None))
-    testEval(e1, "VCode(ELet(x3,ELam(x0,None,ELet(x1,EBinOp(+,ENum(1),EVar(x0),Some(SNum(1))),ELet(x2,EBinOp(+,ENum(4),EVar(x0),Some(SNum(1))),EVar(x2))),None),EVar(x3)))", Set("ps"))
-
-    // λx. 1 + (1 + (1 + (1 + (1 + x))))
-    val e2 = ELift2(ELam("x", None,
-      EBinOp2("+", ENum2(1), EBinOp2("+",
-        ENum2(1), EBinOp2("+",
-          ENum2(1), EBinOp2("+",
-            ENum2(1), EBinOp2("+",
-              ENum2(1), EVar("x")))))),
-      None))
-    testEval(e2, "VCode(ELet(x6,ELam(x0,None,ELet(x1,EBinOp(+,ENum(1),EVar(x0),Some(SNum(1))),ELet(x2,EBinOp(+,ENum(2),EVar(x0),Some(SNum(1))),ELet(x3,EBinOp(+,ENum(3),EVar(x0),Some(SNum(1))),ELet(x4,EBinOp(+,ENum(4),EVar(x0),Some(SNum(1))),ELet(x5,EBinOp(+,ENum(5),EVar(x0),Some(SNum(1))),EVar(x5)))))),None),EVar(x6)))", Set("ps"))
-
-    // λx. λf. 1 + (1 + (1 + (1 + (1 + f x))))
-    val e3 = ELift2(ELam("x", None,
-      ELift2(ELam("f", None,
-        EBinOp2("+", ENum2(1), EBinOp2("+",
-          ENum2(1), EBinOp2("+",
-            ENum2(1), EBinOp2("+",
-              ENum2(1), EBinOp2("+",
-                ENum2(1), EApp2(EVar("f"), EVar("x"))))))),
-        None)),
-      None))
-    testEval(e3, "VCode(ELet(x9,ELam(x0,None,ELet(x8,ELam(x1,None,ELet(x2,EApp(EVar(x1),EVar(x0),Some(SNum(1))),ELet(x3,EBinOp(+,ENum(1),EVar(x2),Some(SNum(1))),ELet(x4,EBinOp(+,ENum(2),EVar(x2),Some(SNum(1))),ELet(x5,EBinOp(+,ENum(3),EVar(x2),Some(SNum(1))),ELet(x6,EBinOp(+,ENum(4),EVar(x2),Some(SNum(1))),ELet(x7,EBinOp(+,ENum(5),EVar(x2),Some(SNum(1))),EVar(x7))))))),None),EVar(x8)),None),EVar(x9)))", Set("ps"))
-  }
-
-  test("rewriting-partial-dce") {
-    val e1 = ELift2(ELam("x", None,
-      EBinOp2("+", ENum2(3), EBinOp2("+", ENum2(1), EVar("x"))),
-      None))
-    testEval(e1, "VCode(ELet(x3,ELam(x0,None,ELet(x2,EBinOp(+,ENum(4),EVar(x0),Some(SNum(1))),EVar(x2)),None),EVar(x3)))", Set("ps", "dce"))
-
-    // λf. λx. let y = 1 + x in let z = x + 1 in f @[2] y + f @[2] z
-    val e1_5 = ELift2(ELam("x", None,
-      ELift2(ELam("f", None,
-        ELet("y", EBinOp2("+", ENum2(1), EVar("x")),
-        ELet("z", EBinOp2("+", EVar("x"), ENum2(1)),
-          EBinOp2("+",
-            EApp2(EVar("f"), EVar("y")),
-            EApp2(EVar("f"), EVar("z"))))),
-        None)),
-      None))
-    testEval(e1_5, "VCode(ELet(x7,ELam(x0,None,ELet(x6,ELam(x1,None,ELet(x2,EBinOp(+,ENum(1),EVar(x0),Some(SNum(1))),ELet(x3,EApp(EVar(x1),EVar(x2),Some(SNum(1))),ELet(x4,EApp(EVar(x1),EVar(x2),Some(SNum(1))),ELet(x5,EBinOp(+,EVar(x3),EVar(x4),Some(SNum(1))),EVar(x5))))),None),EVar(x6)),None),EVar(x7)))", Set("ps", "dce", "cse"))
-
-    // λx. 1 + (1 + (1 + (1 + (1 + x))))
-    val e2 = ELift2(ELam("x", None,
-      EBinOp2("+", ENum2(1), EBinOp2("+",
-        ENum2(1), EBinOp2("+",
-          ENum2(1), EBinOp2("+",
-            ENum2(1), EBinOp2("+",
-              ENum2(1), EVar("x")))))),
-      None))
-    testEval(e2, "VCode(ELet(x6,ELam(x0,None,ELet(x5,EBinOp(+,ENum(5),EVar(x0),Some(SNum(1))),EVar(x5)),None),EVar(x6)))", Set("ps", "dce"))
-
-    // λx. λf. 1 + (1 + (1 + (1 + (1 + f x))))
-    val e3 = ELift2(ELam("x", None,
-      ELift2(ELam("f", None,
-        EBinOp2("+", ENum2(1), EBinOp2("+",
-          ENum2(1), EBinOp2("+",
-            ENum2(1), EBinOp2("+",
-              ENum2(1), EBinOp2("+",
-                ENum2(1), EApp2(EVar("f"), EVar("x"))))))),
-        None)),
-      None))
-    testEval(e3, "VCode(ELet(x9,ELam(x0,None,ELet(x8,ELam(x1,None,ELet(x2,EApp(EVar(x1),EVar(x0),Some(SNum(1))),ELet(x7,EBinOp(+,ENum(5),EVar(x2),Some(SNum(1))),EVar(x7))),None),EVar(x8)),None),EVar(x9)))", Set("ps", "dce"))
-
-    // λx. λy. (1 + x) + (1 + y)
-    val e4 = ELift2(ELam("x", None,
-      ELift2(ELam("y", None,
-        EBinOp2("+",
-          EBinOp2("+", ENum2(1), EVar("x")),
-          EBinOp2("+", ENum2(1), EVar("y"))),
-        None)),
-      None))
-    testEval(e4, "VCode(ELet(x7,ELam(x0,None,ELet(x6,ELam(x1,None,ELet(x4,EBinOp(+,ENum(2),EVar(x0),Some(SNum(1))),ELet(x5,EBinOp(+,EVar(x1),EVar(x4),Some(SNum(1))),EVar(x5))),None),EVar(x6)),None),EVar(x7)))", Set("ps", "dce"))
-
-    // λf. λx. λy. (1 + f x) + (1 + (1 + f y))
-    // the normalization shouldn't change the order of effects
-    val e5 = ELift2(ELam("f", None,
-      ELift2(ELam("x", None,
-        ELift2(ELam("y", None,
-          EBinOp2("+",
-            EBinOp2("+", ENum2(1), EApp2(EVar("f"), EVar("x"))),
-            EBinOp2("+", ENum2(1), EBinOp2("+", ENum2(1), EApp2(EVar("f"), EVar("y"))))),
-          None)),
-        None)),
-      None))
-    testEval(e5, "VCode(ELet(x12,ELam(x0,None,ELet(x11,ELam(x1,None,ELet(x10,ELam(x2,None,ELet(x3,EApp(EVar(x0),EVar(x1),Some(SNum(1))),ELet(x5,EApp(EVar(x0),EVar(x2),Some(SNum(1))),ELet(x8,EBinOp(+,ENum(3),EVar(x3),Some(SNum(1))),ELet(x9,EBinOp(+,EVar(x5),EVar(x8),Some(SNum(1))),EVar(x9))))),None),EVar(x10)),None),EVar(x11)),None),EVar(x12)))", Set("ps", "dce"))
-
-    // This is an example that only has add operation, but we can generate a more optimized code by applying ring laws.
-    // λx. let y = (x + x) in λz. y + 2 + y + 1
-    val e6 = ELift2(ELam("x", None,
-      ELet("y",
-        EBinOp2("+",
-          EBinOp2("+", EVar("x"), EVar("x")),
-          EVar("x")),
-        ELift2(ELam("z", None,
-          EBinOp2("+",
-            EBinOp2("+", EVar("y"), ENum2(2)),
-            EBinOp2("+", EVar("y"), ENum2(1))),
-        None))),
-      None))
-    testEval(e6, "VCode(ELet(x11,ELam(x0,None,ELet(x10,ELam(x3,None,ELet(x8,EBinOp(*,ENum(6),EVar(x0),Some(SNum(1))),ELet(x9,EBinOp(+,ENum(3),EVar(x8),Some(SNum(1))),EVar(x9))),None),EVar(x10)),None),EVar(x11)))", Set("ps", "dce"))
-    // testEval(e6, "VCode(ELet(x14,ELam(x0,None,ELet(x2,EBinOp(+,EVar(x0),EVar(x0),Some(SNum(1))),ELet(x13,ELam(x4,None,ELet(x9,EBinOp(+,EVar(x2),EVar(x2),Some(SNum(1))),ELet(x10,EBinOp(+,EVar(x0),EVar(x0),Some(SNum(1))),ELet(x11,EBinOp(+,EVar(x9),EVar(x10),Some(SNum(1))),ELet(x12,EBinOp(+,ENum(3),EVar(x11),Some(SNum(1))),EVar(x12))))),None),EVar(x13))),None),EVar(x14)))", Set("ps", "dce"))
-
-    // Another example that combines both ring and commutative monoid laws.
-    // λx. let y = x + x in let f= λz. λw. y + 1 + y + 1 in f y
-    // ~> λ x0 . λ x4 . (2 + (4 * x0))
-    val e7 = ELift2(ELam("x", None,
-      ELet("y",
-        EBinOp2("+",
-          EVar("x"),
-          EVar("x")),
-        ELet("f",
-          ELift2(ELam("z", None,
-            ELift2(ELam("w", None,
-              EBinOp2("+",
-                EBinOp2("+", EVar("y"), ENum2(1)),
-                EBinOp2("+", EVar("y"), ENum2(1))),
-            None)),
-          None)),
-        EApp2(EVar("f"), EVar("y")))),
-      None))
-    testEval(e7, "VCode(ELet(x13,ELam(x0,None,ELet(x1,EBinOp(*,ENum(2),EVar(x0),Some(SNum(1))),ELet(x11,ELam(x2,None,ELet(x10,ELam(x3,None,ELet(x8,EBinOp(*,ENum(4),EVar(x0),Some(SNum(1))),ELet(x9,EBinOp(+,ENum(2),EVar(x8),Some(SNum(1))),EVar(x9))),None),EVar(x10)),None),ELet(x12,EApp(EVar(x11),EVar(x1),Some(SNum(1))),EVar(x12)))),None),EVar(x13)))", Set("ps", "dce"))
-    // testEval(e7, "VCode(ELet(x15,ELam(x0,None,ELet(x1,EBinOp(+,EVar(x0),EVar(x0),Some(SNum(1))),ELet(x13,ELam(x2,None,ELet(x12,ELam(x3,None,ELet(x8,EBinOp(+,EVar(x0),EVar(x0),Some(SNum(1))),ELet(x9,EBinOp(+,EVar(x8),EVar(x0),Some(SNum(1))),ELet(x10,EBinOp(+,EVar(x9),EVar(x0),Some(SNum(1))),ELet(x11,EBinOp(+,ENum(2),EVar(x10),Some(SNum(1))),EVar(x11))))),None),EVar(x12)),None),ELet(x14,EApp(EVar(x13),EVar(x1),Some(SNum(1))),EVar(x14)))),None),EVar(x15)))", Set("ps", "dce"))
-
-
-    // λx. (x + 1) * (x + 1)
-    // ~> x^2 + 2x + 1
-    val e8 = ELift2(ELam("x", None,
-      EBinOp2("*",
-        EBinOp2("+", EVar("x"), ENum2(1)),
-        EBinOp2("+", EVar("x"), ENum2(1))),
-      None))
-    testEval(e8, "VCode(ELet(x8,ELam(x0,None,ELet(x3,EBinOp(*,ENum(2),EVar(x0),Some(SNum(1))),ELet(x4,EBinOp(+,ENum(1),EVar(x3),Some(SNum(1))),ELet(x6,EBinOp(*,EVar(x0),EVar(x0),Some(SNum(1))),ELet(x7,EBinOp(+,EVar(x4),EVar(x6),Some(SNum(1))),EVar(x7))))),None),EVar(x8)))", Set("ps", "dce"))
-  }
-}
-
-class CoreEffAnalysis extends Base {
-  test("is-app-1") {
-    val e =
-      ELet("app", EApp2(ELift2(ELam("x", None, EVar("x"), None)), ENum2(42)),
-        ECond1(EIsApp(EVar("app")), EBool2(true), EBool2(false)))
-    testEval(e, "VCode(ELet(x1,ELam(x0,None,EVar(x0),None),ELet(x2,EApp(EVar(x1),ENum(42),Some(SNum(1))),EBool(true))))")
-  }
-
-  test("is-app-2") {
-    val e = EIsApp(ENum2(42))
-    testEval(e, "VBool(false)")
-  }
-
-  test("is-app-conflict") {
-    // If we allow intensional code analysis and optimizations at the same time,
-    // we may end up incoherent results.
-    val e = ELift2(EIsApp(EApp2(ELift2(ELam("x", None, EVar("x"), None)), ENum2(42))))
-    testEval(e, "VCode(ELet(x1,ELam(x0,None,EVar(x0),None),ELet(x2,EApp(EVar(x1),ENum(42),Some(SNum(1))),EBool(true))))", Set("dce"))
-    testEval(e, "VCode(EBool(false))", Set("fun-inline", "dce"))
+  test("reify shares the argument but keeps both calls") {
+    val a = EBinOp2("+", ENum2(1), EVar("x"))
+    val b = EBinOp2("+", EVar("x"), ENum2(1))
+    val calls = EBinOp2("+", EApp2(EVar("f"), a), EApp2(EVar("f"), b))
+    val e = ELift2(ELam("x", None, ELift2(ELam("f", None, calls, None)), None))
+    val (VCode(ELet(_, ELam(x, _, inner, _), _)), _) = eval(e)
+    val ELet(_, ELam(f, _, body, _), _) = inner
+    val ELet(arg, sum, ELet(l, first, ELet(r, second, rest))) = body
+    assertEquals(sum, EBinOp1("+", ENum(1), EVar(x)))
+    assertEquals(first, EApp1(EVar(f), EVar(arg)))
+    assertEquals(second, first)
+    assertNotEquals(l, r)
+    val ELet(total, rhs, result) = rest
+    assertEquals(rhs, EBinOp1("+", EVar(l), EVar(r)))
+    assertEquals(result, EVar(total))
   }
 }
 
@@ -878,7 +810,7 @@ class CoreEffTest extends Base {
     testEval(e8(EApp1(EApp1(ESApp(EVar("power"), SNum(1)), ENum(2)), ENum(3))), "VNum(8)")
 
     testEval(e8(ELift2(ELam("x", Some(TCode(TInt)), EApp1(EApp1(ESApp(EVar("power"), SNum(2)), EVar("x")), ENum(3)), Some(TCode(TInt))))),
-      "VCode(ELet(x4,ELam(x0,Some(TInt),ELet(x1,EBinOp(*,EVar(x0),ENum(1),Some(SNum(1))),ELet(x2,EBinOp(*,EVar(x0),EVar(x1),Some(SNum(1))),ELet(x3,EBinOp(*,EVar(x0),EVar(x2),Some(SNum(1))),EVar(x3)))),Some(TInt)),EVar(x4)))")
+      "VCode(ELet(x3,ELam(x0,Some(TInt),ELet(x1,EBinOp(*,EVar(x0),EVar(x0),Some(SNum(1))),ELet(x2,EBinOp(*,EVar(x0),EVar(x1),Some(SNum(1))),EVar(x2))),Some(TInt)),EVar(x3)))")
 
     val (VCode(e), _) = eval(e8(ELift2(ELam("x", Some(TCode(TInt)), EApp1(EApp1(ESApp(EVar("power"), SNum(2)), EVar("x")), ENum(3)), Some(TCode(TInt))))))
     testEval(EApp1(e, ENum(2)), "VNum(8)")
@@ -894,12 +826,15 @@ class CoreEffTest extends Base {
     testEval(EApp1(e, ENum(2)), "VNum(8)")
   }
 
-  test("stuck") {
-    intercept[RuntimeException] {
-      // The interpreter doesn't allow discarding a second-stage term
-      val e = ELet("x", EAlloc2(ELift2(ENum(0))), ENum(10))
-      eval(e)
-    }
+  test("a static result can discard unused pure e-graph nodes") {
+    val sum = EBinOp2("+", ENum2(1), ENum2(2))
+    for rhs <- List(ENum2(0), sum) do
+      assertEquals(eval(ELet("x", rhs, ENum(10)))._1, VNum(10))
+  }
+
+  test("a static result cannot discard a reflected allocation") {
+    val alloc = EAlloc2(ENum2(0))
+    intercept[MatchError](eval(ELet("x", alloc, ENum(10))))
   }
 
   test("fix") {

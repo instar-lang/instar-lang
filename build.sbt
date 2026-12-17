@@ -19,7 +19,7 @@ lazy val root = project
 addCommandAlias("coverageAll", ";clean;coverage;test;coverageReport;coverageOff")
 addCommandAlias(
   "coverageMain",
-  ";clean;coverage;testOnly instar.parser.ParserTest instar.interp.* instar.codegen.CBackendTest;coverageReport;coverageOff"
+  ";clean;coverage;testOnly instar.parser.ParserTest instar.egg.* instar.interp.* instar.codegen.CBackendTest;coverageReport;coverageOff"
 )
 
 Test / parallelExecution := false

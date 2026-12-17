@@ -18,6 +18,7 @@ def expr(expr: Expr): String =
 
 def value(value: Value): String =
   value match
+    case VNode(id) => s"VNode($id)"
     case VCode(t) => expr(t)
     case VUnit => "()"
     case VNum(i) => i.toString
@@ -126,9 +127,6 @@ private def renderExpr(expr: Expr, parentPrec: Int): String =
     case EFix(f, e, st) =>
       maybeParens(s"fix${renderStageValue(st)} $f. ${renderExpr(e, 0)}", parentPrec > 0)
 
-    case EIsApp(e) =>
-      s"isApp(${renderExpr(e, 0)})"
-
     case EUnit => "()"
     case ENum(i) => i.toString
     case EBool(true) => "true"
@@ -181,13 +179,13 @@ private def renderAppArg(expr: Expr): String =
 
 private def canRenderJuxtapositionArg(expr: Expr): Boolean =
   expr match
-    case ENum(_) | EBool(_) | EVar(_) | ELift(_, _) | ERun(_) | EAlloc(_, _) | EIsApp(_) => true
+    case ENum(_) | EBool(_) | EVar(_) | ELift(_, _) | ERun(_) | EAlloc(_, _) => true
     case ESApp(base, _) => canRenderJuxtapositionStageBase(base)
     case _ => false
 
 private def canRenderJuxtapositionStageBase(expr: Expr): Boolean =
   expr match
-    case ENum(_) | EBool(_) | EVar(_) | ELift(_, _) | ERun(_) | EAlloc(_, _) | EIsApp(_) => true
+    case ENum(_) | EBool(_) | EVar(_) | ELift(_, _) | ERun(_) | EAlloc(_, _) => true
     case ESApp(base, _) => canRenderJuxtapositionStageBase(base)
     case _ => false
 
